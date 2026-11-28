@@ -296,3 +296,63 @@ fn test_set_scan_invalid_parameters_leaves_frequency_alone() {
     client.disconnect();
     server.stop();
 }
+
+/// When a sweep wraps past the top of the band it resets to the minimum and
+/// narrows its step by the zoom factor. Upstream divides that step with floor
+/// division (`scan_interval //= scan_zoom`) and truncates the frequency it
+/// applies (`int(new_freq)`), so the step lands on whole Hz. A float division
+/// would keep a fractional step and the following frequency would round up a
+/// whole Hz, so a 300 Hz interval with zoom 7 must continue at min + 42
+/// (5687), not a rounded 5688.
+#[test]
+fn test_scan_step_floor_divides_on_wrap() {
+    let mut server = spawn_server();
+    let mut client = SocketClient::connect(&server.base_url);
+    std::thread::sleep(Duration::from_millis(300));
+    client.drain();
+
+    // node 0 starts on its profile frequency; a 300 Hz interval overruns the
+    // band on the first step, wraps, and then continues in floored steps.
+    client.emit(
+        "set_scan",
+        &json!({
+            "node": 0,
+            "min_scan_frequency": 5645,
+            "max_scan_frequency": 5945,
+            "max_scan_interval": 300,
+            "min_scan_interval": 5,
+            "scan_zoom": 7,
+        }),
+    );
+
+    let mut seq: Vec<i64> = Vec::new();
+    let mut post_wrap: Option<i64> = None;
+    for _ in 0..20 {
+        let hb = heartbeat(&client);
+        let f = hb["frequency"][0].as_i64().unwrap_or(-1);
+        if seq.last() == Some(&5645) {
+            post_wrap = Some(f);
+            seq.push(f);
+            break;
+        }
+        seq.push(f);
+    }
+
+    // floor(300/7) == 42, so after wrapping back to 5645 the next step is
+    // 5645 + 42 = 5687. A float step (300/7 = 42.85...) rounded up would have
+    // produced 5688.
+    assert_eq!(
+        post_wrap,
+        Some(5687),
+        "post-wrap scan step must floor(300/7)=42 (5645->5687): {:?}",
+        seq
+    );
+    assert!(
+        !seq.contains(&5688),
+        "a fractional (non-floored) scan step leaked into the sweep: {:?}",
+        seq
+    );
+
+    client.disconnect();
+    server.stop();
+}
