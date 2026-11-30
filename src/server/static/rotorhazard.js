@@ -2582,6 +2582,12 @@ var freq = {
 				frequency: parts[3]
 			}
 		}
+		// People type "F4", not "F4:5800". A bare band+channel key is in the
+		// table already, so resolve it instead of returning nothing.
+		var bareKey = ("" + fstring).trim().toUpperCase();
+		if (bareKey in this.frequencies) {
+			return this.getFObjbyKey(bareKey);
+		}
 		return false;
 	},
 	getFObjbyKey: function(key) {

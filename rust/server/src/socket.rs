@@ -1969,7 +1969,21 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
         let Some(node) = data.get("node").and_then(|v| v.as_i64()) else { return };
         let band = data.get("band").and_then(|v| v.as_str());
         let chan = data.get("channel").and_then(|v| v.as_i64());
-        let freq = data.get("frequency").and_then(|v| v.as_i64()).unwrap_or(0);
+        let freq = data
+            .get("frequency")
+            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .unwrap_or(0);
+        // A band with no channel and no frequency is an incomplete selection.
+        // Storing 0 would disable the seat and leave the operator staring at
+        // "Disabled" with no way back, so keep the seat as it is.
+        if freq == 0 && band.is_some() && chan.is_none() {
+            tracing::warn!(
+                "Ignoring set_frequency for node {}: band {:?} with no channel and no frequency",
+                node + 1,
+                band
+            );
+            return;
+        }
         db::with_db(&state, |conn| {
             let profile_id = db::current_profile_id(conn);
             let (bands, chans, freqs) = read_freq_arrays(conn, profile_id);

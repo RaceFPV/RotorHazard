@@ -17,6 +17,9 @@ use tracing::info;
 pub struct HardwareInterface {
     pub nodes: Vec<Arc<SerialNode>>,
     pub port_names: Vec<String>,
+    /// by-id identity of each adopted port, remembered so a board that
+    /// re-enumerates under a new ttyACM name is not adopted a second time
+    pub usb_ids: Vec<Option<String>>,
     pub lap_stats_supported: Vec<bool>,
     pub last_rssi: Vec<i64>,
     pub last_crossing: Vec<bool>,
@@ -37,11 +40,52 @@ pub struct HardwareInterface {
 /// consecutive failed update passes before attempting a port reopen
 const REOPEN_AFTER_FAILS: u32 = 10;
 
+/// Identity of the physical USB device behind a serial port: the name of its
+/// `/dev/serial/by-id` link, which carries the MAC. Two port names that resolve
+/// to the same link are the same board. None when it cannot be determined
+/// (Windows, a bare UART, or a device that has already gone).
+fn usb_identity(port: &str) -> Option<String> {
+    let target = std::fs::canonicalize(port).ok()?;
+    for entry in std::fs::read_dir("/dev/serial/by-id").ok()?.flatten() {
+        if std::fs::canonicalize(entry.path()).ok().as_deref() == Some(target.as_path()) {
+            return Some(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+/// A candidate is new only if its device is not already represented. Unknown
+/// identity keeps the old behaviour, so nothing is lost on platforms without
+/// by-id links.
+fn is_new_device(id: Option<String>, known: &std::collections::HashSet<String>) -> bool {
+    match id {
+        Some(id) => !known.contains(&id),
+        None => true,
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn known_identity_is_not_new() {
+        let mut known = std::collections::HashSet::new();
+        known.insert("usb-Espressif_38:44:BE:BE:64:C0-if00".to_string());
+        assert!(!is_new_device(
+            Some("usb-Espressif_38:44:BE:BE:64:C0-if00".into()), &known));
+        assert!(is_new_device(
+            Some("usb-Espressif_other-if00".into()), &known));
+        assert!(is_new_device(None, &known), "unknown identity must not block");
+    }
+}
+
 impl HardwareInterface {
     pub fn new(port_names: &[String]) -> Self {
         HardwareInterface {
             nodes: Vec::new(),
             port_names: port_names.to_vec(),
+            usb_ids: Vec::new(),
             lap_stats_supported: Vec::new(),
             last_rssi: Vec::new(),
             last_crossing: Vec::new(),
@@ -87,6 +131,7 @@ impl HardwareInterface {
         self.cur_exit_at = self.nodes.iter().map(|nd| nd.exit_at_level).collect();
         self.read_fail_streak = vec![0; n];
         self.lap_check_pending = vec![false; n];
+        self.usb_ids = self.nodes.iter().map(|nd| usb_identity(&nd.port)).collect();
     }
 
     pub fn num_nodes(&self) -> usize {
@@ -235,6 +280,24 @@ impl HardwareInterface {
                 }
             })
             .collect();
+        // A board that drops off and re-enumerates comes back under a new
+        // ttyACM name. Match on the by-id identity remembered when the node was
+        // adopted, so one board cannot be adopted twice: without this, every
+        // reset grows the seat count by eight (8 -> 16 -> 24).
+        let mut known_ids: std::collections::HashSet<String> =
+            self.usb_ids.iter().flatten().cloned().collect();
+        for p in exclude.iter() {
+            if let Some(id) = usb_identity(p) {
+                known_ids.insert(id);
+            }
+        }
+        let port_paths: Vec<String> = port_paths
+            .into_iter()
+            .filter(|p| is_new_device(usb_identity(p), &known_ids))
+            .collect();
+        if port_paths.is_empty() {
+            return;
+        }
         tracing::info!("New serial port(s) detected: {:?}", port_paths);
         let found = serial::discover_nodes(&port_paths, None);
         for node in found {
@@ -253,6 +316,7 @@ impl HardwareInterface {
             self.read_fail_streak.push(0);
             self.lap_check_pending.push(false);
             self.port_names.push(node.port.clone());
+            self.usb_ids.push(usb_identity(&node.port));
             let arc = Arc::new(node);
             // adopt the DB profile's frequency for the new seat
             let dbf = crate::db::with_db(state, |conn| {

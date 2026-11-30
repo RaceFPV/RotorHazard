@@ -557,6 +557,10 @@
 			if (fstring != "n/a") {
 				// parse frequency string
 				fObj = freq.getFObjbyFString(fstring);
+				if (!fObj) {
+					// unparseable input must not disable the seat
+					return;
+				}
 
 				// update server
 				var data = {
