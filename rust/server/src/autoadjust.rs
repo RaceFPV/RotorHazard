@@ -900,7 +900,7 @@ fn delete_live_lap(state: &SharedState, seat: usize, lap_index: usize) {
 
 /// Pushes node/lap/leaderboard data after a live-lap change.
 fn refresh_seat_clients(state: &SharedState, _seat: usize) {
-    let node_data = crate::payloads::build_node_data(&state.race.lock().unwrap());
+    let node_data = crate::payloads::build_node_data_live(state);
     crate::socket::broadcast_payload(state, "node_data", node_data);
     let laps_payload = db::with_db(state, |conn| {
         let race = state.race.lock().unwrap();

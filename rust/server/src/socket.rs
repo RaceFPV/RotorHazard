@@ -329,7 +329,7 @@ fn handle_load_data(socket: &SocketRef, state: &SharedState, data: Data<Value>) 
                 let _ = socket.emit("frequency_data", &payload);
             }
             "node_data" => {
-                let payload = payloads::build_node_data(&state.race.lock().unwrap());
+                let payload = payloads::build_node_data_live(&state);
                 let _ = socket.emit("node_data", &payload);
             }
             "race_status" => {

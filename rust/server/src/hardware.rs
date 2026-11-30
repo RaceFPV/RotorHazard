@@ -349,7 +349,7 @@ impl HardwareInterface {
         }
         // grow the seat count so the UI shows the new seats
         state.set_node_count(self.nodes.len());
-        crate::socket::broadcast(state, "node_data", crate::payloads::build_node_data(&state.race.lock().unwrap()));
+        crate::socket::broadcast(state, "node_data", crate::payloads::build_node_data_live(state));
     }
 
     fn pad_state_vectors(&mut self) {

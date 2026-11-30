@@ -198,6 +198,34 @@ pub fn build_frequency_data(conn: &Connection) -> Value {
     })
 }
 
+/// The live per-seat levels, exactly as the heartbeat sends them.
+///
+/// There used to be two emitters of `node_data` with different contents: the
+/// heartbeat published these values while every other path published
+/// `build_node_data`, which returns zeros. A client therefore saw the real level
+/// and 0 alternating - graphs flickering to nothing between samples.
+pub fn build_node_data_live(state: &SharedState) -> Value {
+    let mock = state.mock.lock().unwrap();
+    let n = state.node_count();
+    json!({
+        "node_peak_rssi": (0..n)
+            .map(|i| mock.get(i).map(|m| m.node_peak_rssi).unwrap_or(0))
+            .collect::<Vec<_>>(),
+        "node_nadir_rssi": (0..n)
+            .map(|i| mock.get(i).map(|m| m.node_nadir_rssi).unwrap_or(0))
+            .collect::<Vec<_>>(),
+        "pass_peak_rssi": (0..n)
+            .map(|i| mock.get(i).map(|m| m.pass_peak_rssi).unwrap_or(0))
+            .collect::<Vec<_>>(),
+        "pass_nadir_rssi": (0..n)
+            .map(|i| mock.get(i).map(|m| m.pass_nadir_rssi).unwrap_or(0))
+            .collect::<Vec<_>>(),
+        "debug_pass_count": (0..n)
+            .map(|i| mock.get(i).map(|m| m.debug_pass_count).unwrap_or(0))
+            .collect::<Vec<_>>(),
+    })
+}
+
 pub fn build_node_data(race: &RaceState) -> Value {
     let n = race.node_laps.len();
     json!({

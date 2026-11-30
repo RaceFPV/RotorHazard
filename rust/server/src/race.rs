@@ -226,7 +226,7 @@ pub fn register_lap_at(state: &SharedState, node_index: usize, now: f64) {
     }
     drop(race);
 
-    let node_data = payloads::build_node_data(&state.race.lock().unwrap());
+    let node_data = payloads::build_node_data_live(state);
     broadcast(&state, "node_data", node_data);
     let laps_payload = db::with_db(state, |conn| {
         let race = state.race.lock().unwrap();
@@ -632,7 +632,7 @@ pub fn insert_lap(
 
     if update_race_state {
         // update the leaderboard and push lap/node data to clients
-        let node_data = payloads::build_node_data(&state.race.lock().unwrap());
+        let node_data = payloads::build_node_data_live(state);
         broadcast(state, "node_data", node_data);
         let laps_payload = db::with_db(state, |conn| {
             let race = state.race.lock().unwrap();
