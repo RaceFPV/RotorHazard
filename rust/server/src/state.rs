@@ -58,6 +58,7 @@ pub struct RaceState {
     pub race_status: i64,
     pub current_heat: Option<i64>,
     pub format_id: i64,
+    pub stage_time_monotonic: f64, // staging instant, 0.0 until staged
     pub start_time_monotonic: f64, // 0.0 when not started
     pub start_time_epoch_ms: f64,  // epoch ms when the race started (0 before)
     pub start_time_formatted: String,
@@ -74,6 +75,7 @@ impl RaceState {
             race_status: RACE_STATUS_READY,
             current_heat: None,
             format_id: 1,
+            stage_time_monotonic: 0.0,
             start_time_monotonic: 0.0,
             start_time_epoch_ms: 0.0,
             start_time_formatted: String::new(),
@@ -89,6 +91,7 @@ impl RaceState {
         for laps in &mut self.node_laps {
             laps.clear();
         }
+        self.stage_time_monotonic = 0.0;
         self.start_time_monotonic = 0.0;
         self.start_time_epoch_ms = 0.0;
         self.start_time_formatted = String::new();

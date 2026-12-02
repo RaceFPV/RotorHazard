@@ -120,3 +120,33 @@ fn refused_stage_reemits_race_status() {
     client.disconnect();
     server.stop();
 }
+
+#[test]
+fn race_status_carries_the_timer_anchors() {
+    // With pi_starts_at_s at 0 the page ran its clock from monotonic zero and
+    // showed an absurd elapsed time (498943:04:19.4).
+    let mut server = spawn_server();
+    let mut client = SocketClient::connect(&server.base_url);
+    std::thread::sleep(Duration::from_millis(400));
+    client.drain();
+
+    client.emit("stage_race", &json!(null));
+    let staged = client.wait_for("race_status", T);
+    let stage_at = staged["pi_staging_at_s"].as_f64().unwrap_or(0.0);
+    let start_at = staged["pi_starts_at_s"].as_f64().unwrap_or(0.0);
+    assert!(stage_at > 0.0, "pi_staging_at_s: {}", stage_at);
+    assert!(
+        start_at > stage_at,
+        "start must be after staging: {} / {}",
+        start_at,
+        stage_at
+    );
+    assert!(
+        start_at < 1_000_000.0,
+        "pi_starts_at_s must be monotonic seconds, not epoch: {}",
+        start_at
+    );
+
+    client.disconnect();
+    server.stop();
+}

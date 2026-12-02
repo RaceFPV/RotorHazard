@@ -73,6 +73,12 @@ pub fn stage_race(state: &SharedState) {
             return;
         }
         race.race_status = RACE_STATUS_STAGING;
+        // Python: stage_time_monotonic = monotonic() + stage_signal_leadtime,
+        // start_time_monotonic = that + the staging delay. The pages anchor
+        // their timer to these; sending 0 made the clock run from monotonic
+        // zero and print an absurd elapsed time.
+        race.stage_time_monotonic = monotonic() + tones as f64;
+        race.start_time_monotonic = race.stage_time_monotonic + delay_ms as f64 / 1000.0;
     }
 
     emit_race_status(state);

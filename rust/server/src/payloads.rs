@@ -261,8 +261,8 @@ pub fn build_race_status(conn: &Connection, race: &RaceState) -> Value {
         "race_time_sec": race_time_sec,
         "staging_tones": 0,
         "hide_stage_timer": true,
-        "pi_starts_at_s": 0,
-        "pi_staging_at_s": 0,
+        "pi_starts_at_s": race.start_time_monotonic,
+        "pi_staging_at_s": race.stage_time_monotonic,
         "show_init_time_flag": true,
         "next_round": next_round,
     })
