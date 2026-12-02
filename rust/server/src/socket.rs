@@ -570,7 +570,7 @@ fn handle_load_data(socket: &SocketRef, state: &SharedState, data: Data<Value>) 
                 }));
             }
             "upd_cfg_files_list" => {
-                let _ = socket.emit("upd_cfg_files_list", &json!({"cfg_files": [], "select_file": Value::Null}));
+                emit_cfg_files_list(&state, None);
             }
             "plugin_repo" => {
                 // Community directory. The fetch blocks like the Python server's
@@ -2083,7 +2083,63 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
 
 /// Settings-page handlers the reference server exposes: config download, the
 /// three host actions and the restart notice. All admin-gated.
+/// Python's Config.check_backup_config_file: copy config.json into
+/// `cfg_bkp/config_bkp_<YYYYmmdd_HHMMSS>.json` and return the file name.
+fn backup_config_file(data_dir: &str) -> Option<String> {
+    let source = format!("{}/config.json", data_dir);
+    std::fs::read(&source).ok()?;
+    let dir = format!("{}/cfg_bkp", data_dir);
+    std::fs::create_dir_all(&dir).ok()?;
+    let name = format!(
+        "config_bkp_{}.json",
+        chrono::Local::now().format("%Y%m%d_%H%M%S")
+    );
+    std::fs::copy(&source, format!("{}/{}", dir, name)).ok()?;
+    Some(name)
+}
+
+/// Python's RHUI.emit_upd_cfg_files_list: the .json files in cfg_bkp, sorted.
+fn emit_cfg_files_list(state: &SharedState, select_file: Option<String>) {
+    let dir = format!("{}/cfg_bkp", state.data_dir);
+    let mut files: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if name.ends_with(".json") {
+                    files.push(name.to_string());
+                }
+            }
+        }
+    }
+    files.sort_by_key(|name| name.to_lowercase());
+    broadcast(
+        state,
+        "upd_cfg_files_list",
+        json!({
+            "cfg_files": if files.is_empty() { Value::Null } else { json!(files) },
+            "select_file": select_file,
+        }),
+    );
+}
+
 fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
+    // Python: on_backup_settings -> config_bkp_<stamp>.json + file list
+    socket.on("backup_settings", move |sock: SocketRef, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        match backup_config_file(&state.data_dir) {
+            Some(name) => {
+                emit_cfg_files_list(&state, Some(name.clone()));
+                emit_priority_message(
+                    &state,
+                    &format!("Current settings saved to backup file: {}", name),
+                    false,
+                );
+            }
+            None => emit_cfg_files_list(&state, None),
+        }
+    });
+
     socket.on("download_settings", move |sock: SocketRef, s: State<SharedState>| async move {
         let state = s.0.clone();
         if !socket_authed(&sock, &state) { return; }
