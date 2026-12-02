@@ -39,8 +39,6 @@ const KNOWN_GAPS: &[(&str, &str)] = &[
     ("frequency_set", "frequency change push"),
     ("lap_edited", "lap edit push"),
     // Settings, config and Pi control.
-    ("admin_password", "admin password readback"),
-    ("secondary_password", "secondary password readback"),
     ("send_config_file", "config download"),
     ("refresh_page", "forced page reload"),
     ("server_restarting", "restart notice"),
@@ -50,10 +48,8 @@ const KNOWN_GAPS: &[(&str, &str)] = &[
     ("kill_server", "server shutdown handler"),
     ("reboot_pi", "Pi reboot handler"),
     ("shutdown_pi", "Pi shutdown handler"),
-    ("pi_time", "Pi clock readback"),
     ("update_server_messages", "server message banner"),
     // Heat and format pages.
-    ("heat_attribute_types", "heat attribute registry"),
     ("heat_expanded", "expanded heat push"),
     ("recent_heat_data", "recent heats for a class"),
     ("reset_confirm", "reset confirmation"),

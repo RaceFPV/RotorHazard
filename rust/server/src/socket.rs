@@ -587,6 +587,26 @@ fn handle_load_data(socket: &SocketRef, state: &SharedState, data: Data<Value>) 
             "event_actions" => {
                 let _ = socket.emit("event_actions", &json!({"actions": {}}));
             }
+            "admin_password" => {
+                // Python: emit_admin_password -> {index, password}
+                let _ = socket.emit(
+                    "admin_password",
+                    &json!({"index": 0, "password": state.admin_password}),
+                );
+            }
+            "secondary_password" => {
+                // Python: one entry per configured secondary timer
+                let _ = socket.emit("secondary_password", &json!({"index": 0, "password": ""}));
+            }
+            "heat_attribute_types" => {
+                // No heat attributes are registered in this build, so the
+                // registry is empty — the same list a stock Python install has.
+                let _ = socket.emit("heat_attribute_types", &json!({"attributes": []}));
+            }
+            "pi_time" => {
+                // Python: pi_time carries the host clock the pages display.
+                let _ = socket.emit("pi_time", &json!({"pi_time": chrono::Local::now().to_rfc3339()}));
+            }
             "result_data" => {
                 // Python: emit_result_data(nobroadcast=True) — the requesting
                 // page only, so a second browser tab does not redraw.
