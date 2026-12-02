@@ -36,7 +36,11 @@ pub fn stage_race(state: &SharedState) {
     let format_id = {
         let race = state.race.lock().unwrap();
         if race.race_status != RACE_STATUS_READY {
-            // Python ignores stage requests while a race is active
+            // Python's on_stage_race re-emits race_status when race.stage()
+            // refuses, so the page resyncs instead of sitting in a dead state
+            // (after a stop the operator has to save or discard first).
+            drop(race);
+            emit_race_status(state);
             return;
         }
         race.format_id

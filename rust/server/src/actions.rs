@@ -146,7 +146,8 @@ impl ActionEngine {
             {
                 let mut race = state.race.lock().unwrap();
                 race.scheduled = true;
-                race.scheduled_time = crate::state::now_epoch_ms() + delay * 1000.0;
+                // epoch seconds, as the run page expects
+                race.scheduled_time = crate::state::now_epoch_ms() / 1000.0 + delay;
             }
             let payload = {
                 let race = state.race.lock().unwrap();

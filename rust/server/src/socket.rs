@@ -1488,13 +1488,41 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
         {
             let mut race = state.race.lock().unwrap();
             race.scheduled = true;
-            race.scheduled_time = now_epoch_ms() + (delay as f64 * 1000.0);
+            // epoch SECONDS: the run page multiplies scheduled_at by 1000
+            // (Python stores datetime.timestamp())
+            race.scheduled_time = now_epoch_ms() / 1000.0 + delay as f64;
         }
         let payload = {
             let race = state.race.lock().unwrap();
             json!({"scheduled": race.scheduled, "scheduled_at": race.scheduled_time})
         };
         broadcast(&state, "race_scheduled", payload);
+
+        // Nothing used to fire the schedule: store it and stage when it is due.
+        if delay > 0 {
+            let timer_state = state.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                let due = {
+                    let mut race = timer_state.race.lock().unwrap();
+                    let due = race.scheduled && now_epoch_ms() / 1000.0 + 0.5 >= race.scheduled_time;
+                    if due {
+                        race.scheduled = false;
+                        race.scheduled_time = 0.0;
+                    }
+                    due
+                };
+                if due {
+                    crate::race::stage_race(&timer_state);
+                    let race = timer_state.race.lock().unwrap();
+                    crate::socket::broadcast(
+                        &timer_state,
+                        "race_scheduled",
+                        json!({"scheduled": race.scheduled, "scheduled_at": Value::Null}),
+                    );
+                }
+            });
+        }
     });
 
     socket.on("cancel_schedule_race", move |_: SocketRef, s: State<SharedState>| async move {
