@@ -1,78 +1,68 @@
-//! Parity guard for the page socket events.
+//! One-to-one guard: every socket event the reference server emits must be
+//! emitted by the Rust server too.
 //!
-//! A page whose events are not implemented does not 404 — it renders and hangs
-//! at "Loading..." forever, which is how `/hardwarelog` shipped broken and how
-//! `/results` still is. Nothing failed when that happened, because the routes
-//! render and the socket layer simply never answers.
+//! A page whose events are missing does not 404 — it renders and hangs, which
+//! is how `/hardwarelog` and `/results` shipped dead. Comparing against the
+//! templates alone is not enough: some pages listen for events the reference
+//! server never sends (dead handlers on both sides), so Python's emit calls are
+//! the ground truth for parity.
 //!
-//! This test pairs each template's `socket.on('...')` list against the events
-//! the Rust sources emit. Anything unanswered must be in `KNOWN_GAPS`, and a
-//! `KNOWN_GAPS` entry that has since been implemented fails too — so the list
-//! can only shrink, and a new page cannot silently ship dead.
-//!
-//! The scan is textual: an event emitted through a variable with no literal
-//! default cannot be seen. That is what `KNOWN_GAPS` is for — but an entry
-//! there must be a real gap, not a false alarm.
+//! Anything the Rust server does not emit yet must be listed in `KNOWN_GAPS`
+//! with the reason, and a listed gap that has since been implemented fails —
+//! the list can only shrink.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const TEMPLATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/server/templates");
-const SHARED_JS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/server/static/js");
-const SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+const PY_SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/server");
+const RS_SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
 
-/// Events a page waits for that the server does not emit yet. Implement one,
-/// then delete its line: the test fails if a listed gap is already answered.
+/// Payload keys that sit on an emit line and look like event names.
+const NOT_EVENTS: &[&str] = &["emit_fn_name"];
+
+/// Events the reference server emits that the Rust server does not, yet.
 const KNOWN_GAPS: &[(&str, &str)] = &[
-    // The stream pages still wait for the announcer's prestage call.
-    ("streamresults.html", "prestage_ready"),
-    // Phonetic callouts: the announcer data (lap/split calls, leader name).
-    ("current.html", "phonetic_data"),
-    ("current.html", "phonetic_leader"),
-    ("current.html", "phonetic_split_call"),
-    ("current.html", "prestage_ready"),
-    ("run.html", "phonetic_data"),
-    ("run.html", "phonetic_leader"),
-    ("run.html", "phonetic_split_call"),
-    // Live node tuning pushed from the server after a settings change.
-    ("run.html", "cluster_connect_change"),
-    ("run.html", "first_pass_registered"),
-    ("run.html", "node_crossing_change"),
-    ("run.html", "node_enter_at_level"),
-    ("run.html", "node_exit_at_level"),
-    // Database import/export and per-heat attribute edits.
-    ("format.html", "database_upload_done"),
-    ("format.html", "heat_attribute_types"),
-    ("format.html", "heat_expanded"),
-    ("format.html", "recent_heat_data"),
-    ("format.html", "reset_confirm"),
-    ("format.html", "settings_save_logs"),
-    // Settings page: config write-back, admin/secondary passwords, backups and
-    // the Pi control actions (kill/reboot/shutdown).
-    ("format.html", "option_update"),
-    ("format.html", "set_config"),
-    ("format.html", "set_option"),
-    ("settings.html", "admin_password"),
-    ("settings.html", "secondary_password"),
-    ("settings.html", "send_config_file"),
-    ("settings.html", "set_config"),
-    ("settings.html", "set_option"),
-    ("settings.html", "settings_save_logs"),
-    ("settings.html", "update_server_messages"),
-    ("settings.html", "imdtabler_rating"),
-    ("settings.html", "cluster_connect_change"),
-    ("settings.html", "node_crossing_change"),
-    ("settings.html", "node_enter_at_level"),
-    ("settings.html", "node_exit_at_level"),
-    // Advanced settings: option changes and serial-port enumeration.
-    ("advanced-settings.html", "option_update"),
-    ("advanced-settings.html", "refresh_page"),
-    ("advanced-settings.html", "update_server_messages"),
-    // Node firmware update page.
-    ("updatenodes.html", "server_restarting"),
-    ("updatenodes.html", "upd_enable_update_button"),
-    ("updatenodes.html", "upd_set_info_text"),
+    // Announcer callouts: emitted from the lap path during a race.
+    ("phonetic_data", "announcer lap call"),
+    ("phonetic_leader", "announcer leader change"),
+    ("phonetic_split_call", "announcer split call"),
+    ("pause_speaking_queue", "announcer queue control"),
+    ("resume_speaking_queue", "announcer queue control"),
+    ("stage_ready", "announcer staging tone"),
+    ("stop_timer", "announcer timer stop"),
+    ("audio_owner", "audio owner election"),
+    // Node tuning pushed to the run page.
+    ("node_crossing_change", "per-node crossing flag push"),
+    ("cluster_connect_change", "cluster connect/disconnect tone"),
+    ("first_pass_registered", "first-pass flag push"),
+    ("frequency_set", "frequency change push"),
+    ("lap_edited", "lap edit push"),
+    // Settings, config and Pi control.
+    ("admin_password", "admin password readback"),
+    ("secondary_password", "secondary password readback"),
+    ("send_config_file", "config download"),
+    ("refresh_page", "forced page reload"),
+    ("server_restarting", "restart notice"),
+    ("restart_server", "server restart handler"),
+    ("restart_required", "restart-required notice"),
+    ("restart_not_required", "restart-not-required notice"),
+    ("kill_server", "server shutdown handler"),
+    ("reboot_pi", "Pi reboot handler"),
+    ("shutdown_pi", "Pi shutdown handler"),
+    ("pi_time", "Pi clock readback"),
+    ("update_server_messages", "server message banner"),
+    // Heat and format pages.
+    ("heat_attribute_types", "heat attribute registry"),
+    ("heat_expanded", "expanded heat push"),
+    ("recent_heat_data", "recent heats for a class"),
+    ("reset_confirm", "reset confirmation"),
+    ("database_upload_done", "database upload result"),
+    ("database_delete_done", "database delete result"),
+    // IMD analysis and firmware update page.
+    ("imdtabler_rating", "IMD rating result"),
+    ("upd_set_info_text", "firmware update status text"),
+    ("upd_enable_update_button", "firmware update re-enable"),
 ];
 
 fn files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
@@ -89,7 +79,7 @@ fn files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every quoted string in `text`, honouring backslash escapes.
+/// Quoted strings on one line.
 fn quoted_strings(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = text.chars().peekable();
@@ -131,38 +121,9 @@ fn looks_like_event(name: &str) -> bool {
     name.len() >= 2 && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-fn events_waited_for(path: &Path) -> BTreeSet<String> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return BTreeSet::new();
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = BTreeSet::new();
-    for (i, line) in lines.iter().enumerate() {
-        if !line.contains("socket.on(") {
-            continue;
-        }
-        let window = lines[i..(i + 3).min(lines.len())].join(" ");
-        if let Some(first) = quoted_strings(&window)
-            .into_iter()
-            .find(|candidate| looks_like_event(candidate))
-        {
-            out.insert(first);
-        }
-    }
-    out
-}
-
-/// Event names the Rust server emits.
-fn events_emitted() -> BTreeSet<String> {
-    const NEEDLES: &[&str] = &[
-        "emit_to_all(",
-        "broadcast(",
-        "broadcast_payload(",
-        "emit_plugin_event(",
-        ".emit(",
-    ];
+fn collect(dir: &str, ext: &str, needles: &[&str], window: usize) -> BTreeSet<String> {
     let mut files = Vec::new();
-    files_with_ext(Path::new(SOURCES), "rs", &mut files);
+    files_with_ext(Path::new(dir), ext, &mut files);
     let mut out = BTreeSet::new();
     for file in files {
         let Ok(text) = fs::read_to_string(&file) else {
@@ -170,12 +131,11 @@ fn events_emitted() -> BTreeSet<String> {
         };
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
-            if !NEEDLES.iter().any(|needle| line.contains(needle)) {
+            if !needles.iter().any(|needle| line.contains(needle)) {
                 continue;
             }
-            // Calls wrap: the name can be a line or two down.
-            let window = lines[i..(i + 6).min(lines.len())].join(" ");
-            if let Some(name) = quoted_strings(&window)
+            let joined = lines[i..(i + window).min(lines.len())].join(" ");
+            if let Some(name) = quoted_strings(&joined)
                 .into_iter()
                 .find(|candidate| looks_like_event(candidate))
             {
@@ -198,98 +158,83 @@ fn events_emitted() -> BTreeSet<String> {
     out
 }
 
-/// Events the shared layout and JS answer for every page.
-fn shared_events() -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let mut files = Vec::new();
-    files_with_ext(Path::new(TEMPLATES), "html", &mut files);
-    files.retain(|p| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.starts_with("layout"))
-            .unwrap_or(false)
-    });
-    let mut js = Vec::new();
-    files_with_ext(Path::new(SHARED_JS), "js", &mut js);
-    files.extend(js);
-    for file in files {
-        out.extend(events_waited_for(&file));
-    }
-    out
+fn python_emits() -> BTreeSet<String> {
+    collect(
+        PY_SOURCES,
+        "py",
+        &["emit('", "emit(\"", "_socket.emit", "SOCKET_IO.emit"],
+        2,
+    )
 }
 
-fn page_templates() -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    files_with_ext(Path::new(TEMPLATES), "html", &mut files);
-    files.retain(|p| {
-        !p.file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.starts_with("layout"))
-            .unwrap_or(false)
-    });
-    files
+fn rust_emits() -> BTreeSet<String> {
+    collect(
+        RS_SOURCES,
+        "rs",
+        &[
+            "emit_to_all(",
+            "broadcast(",
+            "broadcast_payload(",
+            "emit_plugin_event(",
+            ".emit(",
+        ],
+        6,
+    )
 }
 
-fn known(page: &str) -> BTreeSet<String> {
+fn known(event: &str) -> Option<&'static str> {
     KNOWN_GAPS
         .iter()
-        .filter(|(p, _)| *p == page)
-        .map(|(_, e)| (*e).to_string())
-        .collect()
+        .find(|(name, _)| *name == event)
+        .map(|(_, reason)| *reason)
 }
 
 #[test]
-fn every_event_a_page_waits_for_is_answered() {
-    let emitted = events_emitted();
-    let shared = shared_events();
-    let mut problems: BTreeMap<String, Vec<String>> = BTreeMap::new();
-
-    for file in page_templates() {
-        let page = file.file_name().unwrap().to_string_lossy().to_string();
-        let waited = events_waited_for(&file);
-        let gaps = known(&page);
-        let missing: Vec<String> = waited
-            .iter()
-            .filter(|event| {
-                !emitted.contains(*event) && !shared.contains(*event) && !gaps.contains(*event)
-            })
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            problems.insert(page, missing);
+fn every_event_python_emits_is_emitted_by_rust() {
+    let python = python_emits();
+    let rust = rust_emits();
+    let mut missing: BTreeMap<String, String> = BTreeMap::new();
+    for event in &python {
+        if rust.contains(event)
+            || known(event).is_some()
+            || NOT_EVENTS.contains(&event.as_str())
+        {
+            continue;
         }
+        missing.insert(event.clone(), "not emitted by the Rust server".to_string());
     }
-
     assert!(
-        problems.is_empty(),
-        "these pages wait for events the server never emits, so they hang at \
-         \"Loading...\": {:#?}\n\nImplement the event, or add it to KNOWN_GAPS \
-         with the reason it is not ported yet.",
-        problems
+        missing.is_empty(),
+        "the reference server emits these events and the Rust server does not, \
+         so the pages that listen for them never update:\n{:#?}\n\nPort the \
+         event, or add it to KNOWN_GAPS with the reason.",
+        missing
     );
 }
 
 #[test]
 fn known_gap_list_has_no_stale_entries() {
-    let emitted = events_emitted();
-    let shared = shared_events();
-    let mut stale: Vec<String> = Vec::new();
-
-    for (page, event) in KNOWN_GAPS {
-        if emitted.contains(*event) || shared.contains(*event) {
-            stale.push(format!("{}: {} is answered now", page, event));
-        }
-        let path = Path::new(TEMPLATES).join(page);
-        if !path.is_file() {
-            stale.push(format!("{}: no such template", page));
-        } else if !events_waited_for(&path).contains(*event) {
-            stale.push(format!("{}: no longer waits for {}", page, event));
-        }
-    }
-
+    let rust = rust_emits();
+    let stale: Vec<&str> = KNOWN_GAPS
+        .iter()
+        .filter(|(event, _)| rust.contains(*event))
+        .map(|(event, _)| *event)
+        .collect();
     assert!(
         stale.is_empty(),
-        "KNOWN_GAPS is out of date — remove these entries: {:#?}",
+        "KNOWN_GAPS lists events the Rust server emits now — remove them: {:?}",
         stale
     );
+}
+
+#[test]
+fn the_scan_actually_sees_events() {
+    // A guard that silently matches nothing is worse than no guard: this is the
+    // check that caught a walker collecting zero templates.
+    let python = python_emits();
+    let rust = rust_emits();
+    assert!(python.len() > 50, "python scan found only {} events", python.len());
+    assert!(rust.len() > 50, "rust scan found only {} events", rust.len());
+    assert!(python.contains("result_data"), "python scan missed result_data");
+    assert!(rust.contains("result_data"), "rust scan missed result_data");
 }

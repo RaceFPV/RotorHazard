@@ -2235,6 +2235,11 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
         // response goes only to the requesting socket
         let payload = db::with_db(&state, payloads::build_enter_exit_levels);
         let _ = sock.emit("enter_and_exit_at_levels", &payload);
+        broadcast(
+            &state,
+            "node_enter_at_level",
+            json!({"node_index": node, "level": level}),
+        );
     });
 
     socket.on("set_exit_at_level", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
@@ -2267,6 +2272,11 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
         }
         let payload = db::with_db(&state, payloads::build_enter_exit_levels);
         let _ = sock.emit("enter_and_exit_at_levels", &payload);
+        broadcast(
+            &state,
+            "node_exit_at_level",
+            json!({"node_index": node, "level": level}),
+        );
     });
 
     // -- cluster: secondary-side handlers (what a joined timer answers) --
@@ -2756,6 +2766,12 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
                 other => other.to_string(),
             };
             db::with_db(&state, |conn| db::set_option(conn, option, &text));
+            // Python: emit_option_update([option]) so every page follows.
+            broadcast(
+                &state,
+                "option_update",
+                json!({"options": {option: text}}),
+            );
         }
     });
 
