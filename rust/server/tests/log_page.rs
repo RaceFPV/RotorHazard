@@ -187,3 +187,54 @@ fn download_logs_returns_a_base64_zip() {
     client.disconnect();
     server.stop();
 }
+
+#[test]
+fn download_logs_redacts_secrets() {
+    // Python redacts SECRET_KEY / PASSWORD values before zipping the config
+    // (log.add_redacted_config_to_zip); a log bundle is meant to be shareable.
+    let mut server = spawn_server_with_config(&json!({
+        "SECRETS": {
+            "ADMIN_USERNAME": "testadmin",
+            "ADMIN_PASSWORD": "hunter2-very-secret",
+            "SECRET_KEY": "0123456789abcdef0123456789abcdef",
+        },
+        "GENERAL": {"HTTP_PORT": 0, "DEBUG": false, "MOCK_NODE_SIGNAL": "0"},
+    }));
+    // download_logs is admin-only (Python: requires_socketio_auth), so the
+    // client has to carry the credentials it is testing the redaction of.
+    let mut client = SocketClient::connect_with_auth(
+        &server.base_url, "testadmin", "hunter2-very-secret");
+    std::thread::sleep(Duration::from_millis(400));
+    client.drain();
+
+    client.emit("download_logs", &json!({"emit_fn_name": "logpg_save_logs"}));
+    let payload = client.wait_for("logpg_save_logs", Duration::from_secs(20));
+    let data = payload.get("file_data").and_then(|v| v.as_str()).unwrap_or("");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .expect("file_data is base64");
+
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip readable");
+    let mut config_text = String::new();
+    {
+        let mut entry = archive.by_name("config.json").expect("config.json in zip");
+        std::io::Read::read_to_string(&mut entry, &mut config_text).expect("config readable");
+    }
+
+    assert!(
+        !config_text.contains("hunter2-very-secret"),
+        "the admin password must not survive into the log zip"
+    );
+    assert!(
+        !config_text.contains("0123456789abcdef0123456789abcdef"),
+        "the server secret key must not survive into the log zip"
+    );
+    assert!(
+        config_text.contains("-REDACTED-") && config_text.contains("REDACTED"),
+        "secrets should be replaced by the Python redaction markers: {}",
+        config_text
+    );
+
+    client.disconnect();
+    server.stop();
+}

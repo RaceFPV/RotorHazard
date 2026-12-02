@@ -52,7 +52,9 @@ fn test_auth_rejects_unauthenticated_and_accepts_authenticated() {
 // ---- UI pages (test_protocol_ui.py) ----
 
 const PAGES: &[&str] = &["/", "/event", "/results", "/run", "/current", "/marshal",
-    "/format", "/settings", "/scanner", "/streams", "/database"];
+    "/format", "/settings", "/scanner", "/streams", "/database", "/stream/results",
+    "/imdtabler", "/vrxstatus", "/advanced-settings", "/updatenodes", "/plugins",
+    "/hardwarelog", "/first-run", "/stream/node/0", "/stream/class/1", "/stream/heat/1"];
 
 #[test]
 fn test_pages_render_and_static_assets() {
