@@ -553,6 +553,12 @@ async fn main() {
         .route("/stream/class/{class_id}", axum::routing::get(render_page))
         .route("/stream/heat/{heat_id}", axum::routing::get(render_page))
         .route("/static/{*path}", axum::routing::get(assets::static_handler))
+        // Redirects the reference server keeps for previous versions and Delta 5
+        // clients (redirect_race / redirect_heats in server.py). The embedded
+        // home.html still links to /race, so without these the primary
+        // "Start Race" button falls through to the plugin fallback and 404s.
+        .route("/race", axum::routing::get(|| async { moved_permanently("/run") }))
+        .route("/heats", axum::routing::get(|| async { moved_permanently("/event") }))
         .fallback(plugin_route_fallback)
         .layer(socketio_layer)
         .layer(axum::middleware::from_fn_with_state(
@@ -711,6 +717,19 @@ fn percent_decode(value: &str) -> String {
 }
 
 /// Renders the page for the request path (page map in pages::PAGES).
+/// A 301 with a Location header. axum's `Redirect::permanent` sends 308, which
+/// is not what the reference server answers for these two paths; browsers treat
+/// them alike for GET, but a parity check compares the status line.
+fn moved_permanently(to: &'static str) -> axum::response::Response {
+    let mut resp = axum::response::Response::new(axum::body::Body::empty());
+    *resp.status_mut() = axum::http::StatusCode::MOVED_PERMANENTLY;
+    resp.headers_mut().insert(
+        axum::http::header::LOCATION,
+        axum::http::HeaderValue::from_static(to),
+    );
+    resp
+}
+
 async fn render_page(
     uri: axum::http::Uri,
     headers: axum::http::HeaderMap,
