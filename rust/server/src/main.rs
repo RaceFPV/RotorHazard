@@ -415,18 +415,22 @@ async fn main() {
                                 let mut next = s.current_freq + s.interval;
                                 if next < s.min_freq || next > s.max_freq {
                                     next = s.min_freq;
-                                    s.interval /= s.zoom;
+                                    // scan_interval //= scan_zoom: floor the step so
+                                    // the sweep advances on whole Hz instead of
+                                    // accumulating float-division error.
+                                    s.interval = (s.interval / s.zoom).floor();
                                     if s.interval < s.min_interval {
                                         s.interval = s.max_interval;
                                     }
                                 }
-                                s.current_freq = next;
+                                // set_frequency(i, int(new_freq)): truncate to Hz
+                                s.current_freq = next.trunc();
                             }
                         }
                     }
                     let frequencies: Vec<i64> = (0..hb_state.node_count())
                         .map(|i| match scan.get(i) {
-                            Some(s) if s.enabled => s.current_freq.round() as i64,
+                            Some(s) if s.enabled => s.current_freq as i64,
                             _ => freqs.get(i).map(|(_, _, f)| *f).unwrap_or(0),
                         })
                         .collect();
