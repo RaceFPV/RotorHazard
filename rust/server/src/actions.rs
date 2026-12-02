@@ -43,6 +43,13 @@ impl ActionEngine {
         }
     }
 
+    /// The configured list as JSON text (RHUI.emit_event_actions sends a
+    /// string; the settings page does JSON.parse on it).
+    pub fn list_json(&self) -> String {
+        let actions = self.actions.lock().unwrap();
+        serde_json::to_string(&*actions).unwrap_or_else(|_| "[]".to_string())
+    }
+
     /// Runs every action bound to the event (EventActions.doActions).
     pub fn do_actions(&self, state: &crate::state::SharedState, event: &str, args: &Value) {
         let actions: Vec<Value> = self.actions.lock().unwrap().clone();
@@ -265,6 +272,71 @@ fn format_lap_time(secs: f64) -> String {
 /// %-token substitution (doReplace in RHData.py) for the core token set.
 /// Tokens requiring unported subsystems (event-speed, co-op) are left
 /// verbatim, as Python leaves unknown tokens.
+/// RHUI.emit_action_setup with the bundled rh_actions_builtin effects.
+pub fn action_setup_payload() -> Value {
+    let field = |name: &str, label: &str, kind: &str, value: Value| {
+        json!({
+            "name": name,
+            "label": label,
+            "field_type": kind,
+            "value": value,
+            "desc": Value::Null,
+            "placeholder": Value::Null,
+            "options": Value::Null,
+            "order": 0,
+            "html_attributes": Value::Null,
+            "section": Value::Null,
+        })
+    };
+    json!({
+        "enabled": true,
+        "events": {
+            "raceStage": "Race Stage",
+            "raceAbort": "Race Stage Abort",
+            "raceStart": "Race Start",
+            "raceClockCallout": "Race Clock Callout",
+            "raceFinish": "Race Finish",
+            "raceStop": "Race Stop",
+            "raceWin": "Race Win",
+            "raceInitialPass": "Race Initial Pass",
+            "racePilotLeading": "Pilot Leading",
+            "racePilotDone": "Pilot Done",
+            "heatSet": "Heat Change",
+            "raceSchedule": "Race Schedule",
+            "raceScheduleCancel": "Cancel Scheduled Race",
+            "lapsSave": "Save Laps",
+            "lapsDiscard": "Discard Laps",
+            "roundsComplete": "Rounds Complete",
+        },
+        "effects": {
+            "speak": {
+                "name": "Speak",
+                "fields": [field("text", "Callout Text", "text", Value::Null)],
+            },
+            "message": {
+                "name": "Message",
+                "fields": [field("text", "Message Text", "text", Value::Null)],
+            },
+            "alert": {
+                "name": "Alert",
+                "fields": [field("text", "Alert Text", "text", Value::Null)],
+            },
+            "clearMessages": {
+                "name": "Clear Messages",
+                "fields": [field("text", "Message Text (optional)", "text", Value::Null)],
+            },
+            "schedule": {
+                "name": "Schedule Race",
+                "fields": [
+                    field("sec", "Seconds", "basic_int", Value::Null),
+                    field("min", "Minutes", "basic_int", Value::Null),
+                    field("force_save", "Save stopped race", "checkbox", json!(false)),
+                ],
+            },
+        },
+    })
+}
+
 pub fn replace_tokens(
     state: &crate::state::SharedState,
     text: &str,

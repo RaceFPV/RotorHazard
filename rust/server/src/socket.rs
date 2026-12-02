@@ -585,10 +585,13 @@ fn handle_load_data(socket: &SocketRef, state: &SharedState, data: Data<Value>) 
                 let _ = socket.emit("plugin_list", &payload);
             }
             "action_setup" => {
-                let _ = socket.emit("action_setup", &json!({"enabled": false, "events": {}, "effects": {}}));
+                let _ = socket.emit("action_setup", &crate::actions::action_setup_payload());
             }
             "event_actions" => {
-                let _ = socket.emit("event_actions", &json!({"actions": {}}));
+                let _ = socket.emit(
+                    "event_actions",
+                    &json!({"actions": state.actions_engine.list_json()}),
+                );
             }
             "admin_password" => {
                 // Python: emit_admin_password -> {index, password}
