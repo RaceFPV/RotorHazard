@@ -25,12 +25,7 @@ const SOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
 /// Events a page waits for that the server does not emit yet. Implement one,
 /// then delete its line: the test fails if a listed gap is already answered.
 const KNOWN_GAPS: &[(&str, &str)] = &[
-    // The Results page payload is Python's PageCache: every heat, its rounds,
-    // each pilot race with laps and per-lap speeds, plus class rankings and the
-    // event leaderboard. A real port, not a stub — a wrong payload would show
-    // wrong standings, which is worse than the page not loading.
-    ("results.html", "result_data"),
-    ("streamclass.html", "result_data"),
+    // The stream pages still wait for the announcer's prestage call.
     ("streamresults.html", "prestage_ready"),
     // Phonetic callouts: the announcer data (lap/split calls, leader name).
     ("current.html", "phonetic_data"),

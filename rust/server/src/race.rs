@@ -523,6 +523,9 @@ pub fn save_laps(state: &SharedState) -> bool {
         });
         crate::socket::emit_plugin_event(state, "lapsSave", &json!({"race_id": race_id}));
         broadcast(&state, "race_saved", json!({}));
+        // Results page payload (Python: emit_result_data after a save)
+        let results_payload = db::with_db(state, crate::pagecache::build);
+        broadcast(&state, "result_data", results_payload);
         emit_race_status(state);
         // race list broadcast lives in socket.rs to reuse its builder
         crate::socket::broadcast_race_list(state);

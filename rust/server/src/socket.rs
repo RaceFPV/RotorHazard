@@ -587,6 +587,12 @@ fn handle_load_data(socket: &SocketRef, state: &SharedState, data: Data<Value>) 
             "event_actions" => {
                 let _ = socket.emit("event_actions", &json!({"actions": {}}));
             }
+            "result_data" => {
+                // Python: emit_result_data(nobroadcast=True) — the requesting
+                // page only, so a second browser tab does not redraw.
+                let payload = db::with_db(state, crate::pagecache::build);
+                let _ = socket.emit("result_data", &payload);
+            }
             "hardware_log_init" => {
                 // Log contents and forwarding are admin-only in Python
                 // (AdminAuth.socketio_auth_ok).

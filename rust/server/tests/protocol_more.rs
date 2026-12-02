@@ -77,6 +77,91 @@ fn test_pages_render_and_static_assets() {
 // ---- Results (test_protocol_results.py) ----
 
 #[test]
+fn test_result_data_payload_after_a_saved_race() {
+    with_server(|_server, client, observer| {
+        let heat_id = setup_race_and_save(client, observer, 3);
+
+        let payload = client.emit_and_wait(
+            "load_data",
+            &json!({"load_types": ["result_data"]}),
+            "result_data",
+            T,
+        );
+
+        // heats: the saved heat with one round, its nodes and leaderboards
+        let heat = payload["heats"]
+            .get(heat_id.to_string())
+            .unwrap_or_else(|| panic!("heat {} missing: {}", heat_id, payload["heats"]));
+        assert_eq!(heat["heat_id"].as_i64(), Some(heat_id));
+        assert!(heat["displayname"].is_string());
+
+        let rounds = heat["rounds"].as_array().expect("rounds array");
+        assert_eq!(rounds.len(), 1, "one saved race means one round");
+        let round = &rounds[0];
+        assert!(round["id"].as_i64().is_some());
+        assert!(round.get("start_time_formatted").is_some());
+        assert!(
+            round["format_name"].is_string() || round["format_name"].is_null(),
+            "format_name: {}",
+            round["format_name"]
+        );
+
+        // One entry per node, not per pilot: the server writes a
+        // saved_pilot_race row for every seat, and Python lists them all.
+        let nodes = round["nodes"].as_array().expect("nodes array");
+        let raced: Vec<&serde_json::Value> = nodes
+            .iter()
+            .filter(|node| node["pilot_id"].is_i64())
+            .collect();
+        assert_eq!(raced.len(), 3, "three pilots raced: {}", nodes.len());
+        for node in raced {
+            assert!(node["callsign"].is_string(), "callsign: {}", node);
+            let laps = node["laps"].as_array().expect("laps array");
+            assert!(!laps.is_empty(), "every raced pilot has laps: {}", node);
+            for lap in laps {
+                for key in [
+                    "id",
+                    "lap_time_stamp",
+                    "lap_time",
+                    "lap_time_formatted",
+                    "source",
+                    "deleted",
+                    "speed",
+                ] {
+                    assert!(lap.get(key).is_some(), "lap missing {}: {}", key, lap);
+                }
+            }
+        }
+
+        // per-round and per-heat leaderboards are the cached results payloads
+        assert!(round["leaderboard"]["by_race_time"].as_array().is_some());
+        assert!(heat["leaderboard"]["by_race_time"].as_array().is_some());
+        for row in heat["leaderboard"]["by_race_time"].as_array().unwrap() {
+            assert!(row.get("position").is_some(), "row unranked: {}", row);
+            assert!(row.get("behind").is_some(), "row has no behind: {}", row);
+        }
+
+        // the heat is unclassified, so it lives under the "null" key
+        let unclassified = payload["heats_by_class"]["null"]
+            .as_array()
+            .expect("null class list");
+        assert!(
+            unclassified.iter().any(|id| id.as_i64() == Some(heat_id)),
+            "heat {} not in heats_by_class: {}",
+            heat_id,
+            payload["heats_by_class"]
+        );
+
+        // the event board merges the unclassified heats
+        let event_rows = payload["event_leaderboard"]["by_race_time"]
+            .as_array()
+            .expect("event leaderboard");
+        assert_eq!(event_rows.len(), 3, "three pilots on the event board");
+        assert_eq!(payload["consecutives_count"].as_i64(), Some(3));
+    });
+}
+
+#[test]
 fn test_saved_race_leaderboard_shape() {
     with_server(|_server, client, observer| {
         let heat_id = setup_race_and_save(client, observer, 3);

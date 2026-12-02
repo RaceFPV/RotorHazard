@@ -318,7 +318,7 @@ fn rank_rows(rows: &mut [Value], tie_keys: &[&str], pos_key: &str) {
 
 /// Phonetic time format ('{m} {s}.{d}'), including the leading-space quirk
 /// when minutes are empty (' 1.3').
-fn phonetic_time_str(millis: f64) -> String {
+pub(crate) fn phonetic_time_str(millis: f64) -> String {
     let millis = millis as i64;
     let sign = if millis < 0 { "-" } else { "" };
     let millis = millis.abs();

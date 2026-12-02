@@ -17,6 +17,7 @@ mod cluster;
 mod cors;
 mod hardware;
 mod logfile;
+mod pagecache;
 mod db;
 mod export_import;
 mod fwupdate;
