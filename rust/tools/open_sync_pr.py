@@ -2,11 +2,17 @@
 """Open (or find) the pull request for an upstream-sync branch.
 
 Usage: open_sync_pr.py --branch upstream-sync/abc1234 --title "..."
+       open_sync_pr.py --find --branch upstream-sync/abc1234
 
 Needs GITHUB_TOKEN with pull-requests: write, and GITHUB_REPOSITORY (set by
 Actions) unless --repo is given. Idempotent: if a PR for the branch already
 exists, its URL is printed and the exit status is still 0, so a re-run of the
 sync does not fail on a duplicate.
+
+--find answers "is this range already sitting in a PR?" without creating
+anything: it prints the open PR's URL and exits 0, or prints nothing and exits
+1 when there is none. The shell script uses that to stop before spending an
+LLM call on a range a reviewer has not merged yet.
 """
 
 import argparse
@@ -58,20 +64,53 @@ def request(method, path, token, payload=None):
             return exc.code, {"message": body.decode("utf-8", "replace")}
 
 
+def find_open(repo, branch, token):
+    """Return the open PR for `branch`, or None. Raises on an API error."""
+    owner = repo.split("/")[0]
+    status, found = request(
+        "GET", "/repos/%s/pulls?head=%s:%s&state=open" % (repo, owner, branch), token)
+    if status != 200:
+        raise RuntimeError("HTTP %s: %s" % (status, found.get("message")))
+    return found[0] if found else None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--branch", required=True)
-    ap.add_argument("--title", required=True)
+    ap.add_argument("--title", default="")
     ap.add_argument("--base", default="rust")
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    ap.add_argument("--find", action="store_true",
+                    help="print the open PR for --branch if one exists; "
+                         "exit 1 (and print nothing) when there is none")
     args = ap.parse_args()
 
     token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if not token:
-        print("no GITHUB_TOKEN; cannot open a pull request")
+        print("no GITHUB_TOKEN; cannot talk to the pull request API",
+              file=sys.stderr)
         return 1
     if "/" not in args.repo:
-        print("no GITHUB_REPOSITORY (owner/name); cannot open a pull request")
+        print("no GITHUB_REPOSITORY (owner/name); cannot talk to the pull "
+              "request API", file=sys.stderr)
+        return 1
+
+    if args.find:
+        # A lookup failure must be distinguishable from "no PR": the caller
+        # skips the port on a hit, so a 403 or an offline moment has to fall
+        # through to porting rather than pretend the range is already done.
+        try:
+            pr = find_open(args.repo, args.branch, token)
+        except Exception as exc:  # noqa: BLE001 - the caller decides
+            print("lookup failed: %s" % exc, file=sys.stderr)
+            return 2
+        if pr:
+            print(pr.get("html_url") or "")
+            return 0
+        return 1
+
+    if not args.title:
+        print("--title is required when opening a PR", file=sys.stderr)
         return 1
 
     status, payload = request("POST", "/repos/%s/pulls" % args.repo, token, {
@@ -90,11 +129,12 @@ def main():
     already = any("already exists" in str(e.get("message", "")) for e in errors
                   if isinstance(e, dict))
     if status == 422 and already:
-        found_status, found = request(
-            "GET", "/repos/%s/pulls?head=%s:%s&state=open"
-            % (args.repo, args.repo.split("/")[0], args.branch), token)
-        if found_status == 200 and found:
-            print("PR already open: %s" % found[0].get("html_url"))
+        try:
+            pr = find_open(args.repo, args.branch, token)
+        except Exception:  # noqa: BLE001 - fall back to the plain message
+            pr = None
+        if pr:
+            print("PR already open: %s" % pr.get("html_url"))
             return 0
 
     print("could not open PR (HTTP %s): %s" % (status, payload.get("message")))

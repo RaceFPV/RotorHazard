@@ -144,7 +144,36 @@ publish() {
 
     local branch="upstream-sync/${UPSTREAM_SHA:0:8}"
     git checkout -B "$branch"
-    git push -u origin "$branch"
+
+    # The branch name is derived from the upstream SHA, so a second run over the
+    # same unported range targets the same ref. A plain push then fails
+    # non-fast-forward -- after the port and every gate have passed -- and the
+    # whole night reports failure over a ref that is a generated artifact (the
+    # PR is the deliverable). Refresh it instead, with a lease so a push that
+    # raced us is still refused.
+    if git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null; then
+        local old_tip bot_email foreign
+        old_tip=$(git rev-parse "refs/remotes/origin/$branch")
+        # Belt and braces: only the sync identity's own commits are disposable.
+        # If a human committed to the PR branch, overwriting it would destroy
+        # review work silently, so stop and say what to do instead.
+        bot_email=$(git config user.email 2>/dev/null || true)
+        if [ -n "$bot_email" ]; then
+            foreign=$(git log --format='%ae' "$old_tip" --not HEAD 2>/dev/null \
+                | grep -vxF -- "$bot_email" | sort -u | head -3 || true)
+            if [ -n "$foreign" ]; then
+                die "$branch carries commits by $foreign -- refusing to overwrite; merge or delete that branch and re-dispatch"
+            fi
+        fi
+        if [ "$old_tip" = "$(git rev-parse HEAD)" ]; then
+            log "sync branch $branch already points at this commit"
+        else
+            log "refreshing existing sync branch $branch (${old_tip:0:8} -> $(git rev-parse --short HEAD))"
+            git push --force-with-lease="refs/heads/$branch:$old_tip" origin "$branch"
+        fi
+    else
+        git push -u origin "$branch"
+    fi
     python3 rust/tools/open_sync_pr.py --branch "$branch" --title "$message"
 }
 
@@ -364,6 +393,35 @@ if [ "$DRY_RUN" = "--dry-run" ]; then
     log "dry run"
     echo "$PY_DIFF" | head -30
     exit 0
+fi
+
+# --- pending PR short-circuit ---
+# The branch name is derived from the upstream SHA, so a re-run of the same
+# unported range targets the same ref. If an open PR already carries that port,
+# the range IS ported and only awaits review; porting again spends a call and
+# then collides with the branch, which is what turned a healthy night into a
+# red run. Skip -- unless the pending branch no longer merges into rust, where
+# refreshing the PR is the useful thing to do.
+if [ "${SYNC_MODE:-pr}" = "pr" ] && [ -n "${GITHUB_TOKEN:-}" ]; then
+    PENDING_BRANCH="upstream-sync/${UPSTREAM_SHA:0:8}"
+    PENDING_URL=""
+    if PENDING_URL=$(python3 rust/tools/open_sync_pr.py --find --branch "$PENDING_BRANCH"); then
+        PENDING_CLEAN=1
+        if git fetch --quiet origin "+refs/heads/$PENDING_BRANCH:refs/remotes/origin/$PENDING_BRANCH" 2>/dev/null; then
+            # merge-tree --write-tree (git >= 2.38) answers "would this still
+            # merge?" through its exit status, without touching either tree.
+            if ! git merge-tree --write-tree HEAD \
+                    "refs/remotes/origin/$PENDING_BRANCH" >/dev/null 2>&1; then
+                PENDING_CLEAN=0
+            fi
+        fi
+        if [ "$PENDING_CLEAN" = "1" ]; then
+            log "$UPSTREAM_SHA is already ported and awaiting review: $PENDING_URL"
+            log "nothing to do; to force a re-port, close that PR and delete branch $PENDING_BRANCH"
+            exit 0
+        fi
+        log "pending PR $PENDING_URL no longer merges into rust -- re-porting onto current rust"
+    fi
 fi
 
 PRE_MERGE_SHA=$(git rev-parse HEAD)

@@ -200,6 +200,13 @@ dispatch):
    lands unreviewed. `SYNC_MODE=push` reverts to a direct push. Any gate
    failure resets the branch to the pre-merge SHA.
 
+A range that already has an open PR is not re-ported. The branch name is
+derived from the upstream SHA, so a nightly run finds the pending PR, logs its
+URL and exits 0 rather than spending a call and colliding with the existing
+branch. If that pending branch no longer merges into `rust`, the run re-ports
+and force-refreshes it — the ref is a generated artifact, and a commit by
+anyone other than the sync identity is refused rather than overwritten.
+
 A port that produces no usable edits (`no_edits`, `parse_error`) FAILS the
 run rather than committing a green merge-only commit: silence is
 indistinguishable from a real sync in the history. `ACCEPT_NO_PORT=1`
