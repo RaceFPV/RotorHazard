@@ -103,6 +103,25 @@ pub fn register_handlers(io: SocketIo, state: SharedState) {
         };
         socket.extensions.insert(authed);
 
+        // Server Log live tail (Python: SocketForwardHandler -> 'hardware_log')
+        {
+            let mut rx = crate::logfile::subscribe();
+            let tail_sock = socket.clone();
+            tokio::spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(line) => {
+                            if tail_sock.emit("hardware_log", &line).is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+
         // plugin-bridge RPC endpoint (out-of-process RHAPI)
         crate::pluginrpc::register_rpc(&socket, state.clone());
 
@@ -133,6 +152,70 @@ pub fn register_handlers(io: SocketIo, state: SharedState) {
             }
             handle_load_data(&sock, &state, data);
         });
+
+        // Server Log page: level selection (Python: on_set_log_level)
+        socket.on(
+            "set_log_level",
+            move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+                let state = s.0.clone();
+                if !socket_authed(&sock, &state) {
+                    return;
+                }
+                let level = data
+                    .0
+                    .get("log_level_str")
+                    .and_then(|v| v.as_str())
+                    .and_then(crate::logfile::level_value)
+                    .unwrap_or(crate::logfile::LEVEL_NOTSET);
+                crate::logfile::set_min_socket_level(level);
+                let refresh = data
+                    .0
+                    .get("refresh_page_flag")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                // Python delays 50ms so the initial page load can finish first.
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    if refresh {
+                        broadcast(&state, "do_log_page_refresh", Value::Null);
+                    } else {
+                        emit_log_init(&state);
+                    }
+                });
+            },
+        );
+
+        // Server Log download (Python: on_download_logs)
+        socket.on(
+            "download_logs",
+            move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+                let state = s.0.clone();
+                if !socket_authed(&sock, &state) {
+                    return;
+                }
+                let request = data.0.clone();
+                let emit_name = request
+                    .get("emit_fn_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("logpg_save_logs")
+                    .to_string();
+                let data_dir = state.data_dir.clone();
+                let built = tokio::task::spawn_blocking(move || {
+                    crate::logfile::build_zip(&data_dir, &request)
+                })
+                .await;
+                match built {
+                    Ok(Ok((file_name, file_data))) => {
+                        broadcast_payload(
+                            &state,
+                            &emit_name,
+                            json!({"file_name": file_name, "file_data": file_data}),
+                        );
+                    }
+                    _ => tracing::warn!("Error downloading logs-zip file"),
+                }
+            },
+        );
 
         // Plugin socket listeners (ui.socket_listen): each name a plugin
         // subscribed to gets a forwarder, so a client emit reaches the plugin
@@ -280,6 +363,33 @@ pub fn register_handlers(io: SocketIo, state: SharedState) {
         register_settings_handlers(socket.clone(), state.clone());
         register_export_import_handlers(socket.clone(), state.clone());
     });
+}
+
+/// Python's `emit_current_log_file_to_socket`: the log file at the client's
+/// chosen level, then the level name so the page's selector matches it.
+fn emit_log_init(state: &SharedState) {
+    let text = crate::logfile::read_filtered();
+    let level = crate::logfile::level_name(crate::logfile::min_socket_level());
+    // Both events in ONE task: emit_to_all spawns per call, so two calls race
+    // and the page's selector could receive log_level_sel_init before the text
+    // (Python emits them in order from one thread).
+    if let Some(io) = state.io.get() {
+        let io = io.clone();
+        tokio::spawn(async move {
+            // BroadcastOperators::emit consumes the operator, so a fresh
+            // namespace handle is taken for each event.
+            if let Some(namespace) = io.of("/") {
+                if let Err(err) = namespace.emit("hardware_log_init", &text).await {
+                    tracing::warn!("broadcast hardware_log_init failed: {:?}", err);
+                }
+            }
+            if let Some(namespace) = io.of("/") {
+                if let Err(err) = namespace.emit("log_level_sel_init", &level).await {
+                    tracing::warn!("broadcast log_level_sel_init failed: {:?}", err);
+                }
+            }
+        });
+    }
 }
 
 fn handle_load_data(socket: &SocketRef, state: &SharedState, data: Data<Value>) {
@@ -476,6 +586,17 @@ fn handle_load_data(socket: &SocketRef, state: &SharedState, data: Data<Value>) 
             }
             "event_actions" => {
                 let _ = socket.emit("event_actions", &json!({"actions": {}}));
+            }
+            "hardware_log_init" => {
+                // Log contents and forwarding are admin-only in Python
+                // (AdminAuth.socketio_auth_ok).
+                if socket_authed(socket, state) {
+                    emit_log_init(state);
+                } else {
+                    tracing::warn!(
+                        "Ignoring 'hardware_log_init' request from unauthenticated client"
+                    );
+                }
             }
             _ => {
                 if let Some(obj) = load_type.as_object() {

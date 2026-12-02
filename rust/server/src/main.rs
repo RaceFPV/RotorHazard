@@ -16,6 +16,7 @@ mod class_rank;
 mod cluster;
 mod cors;
 mod hardware;
+mod logfile;
 mod db;
 mod export_import;
 mod fwupdate;
@@ -46,12 +47,20 @@ use std::sync::{Arc, Mutex};
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    // Console keeps the RUST_LOG filter; the log file has its own level
+    // (FILELOG_LEVEL) and the Server Log page tails it, so the two are
+    // independent exactly as in Python's later_stage_setup.
+    {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+        use tracing_subscriber::Layer as _;
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "info".into());
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().with_filter(filter))
+            .with(crate::logfile::FileLayer)
+            .init();
+    }
 
     let port: u16 = std::env::var("RH_PORT")
         .or_else(|_| std::env::var("HTTP_PORT"))
@@ -139,14 +148,28 @@ async fn main() {
                 "seatColors": ["#0022ff", "#ff5500", "#00ff22", "#ff0055",
                                "#ddff00", "#7700ff", "#00ffdd", "#aaaaaa"],
             },
-            "LOGGING": {"CONSOLE_LOG_LEVEL": 30, "FILE_LOG_LEVEL": 10,
-                        "EVENTS": 0, "DEBUG_SENSORS": false},
+            // Python's schema (Config.py): level NAMES, FILELOG_NUM_KEEP.
+            "LOGGING": {"CONSOLE_LEVEL": "INFO", "SYSLOG_LEVEL": "NONE",
+                        "FILELOG_LEVEL": "INFO", "FILELOG_NUM_KEEP": 30,
+                        "CONSOLE_STREAM": "stdout", "EVENTS": 1},
             "SENSORS": {},
             "PLUGINS": {},
         });
         std::fs::write(&config_path, serde_json::to_string_pretty(&default_config).unwrap())
             .expect("failed to write default config.json");
         tracing::info!("Created default configuration file (admin/rotorhazard credentials)");
+    }
+
+    // Server Log page: the file the page replays and tails (Python: log.py)
+    {
+        let logging_config = std::fs::read_to_string(&config_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .unwrap_or_else(|| json!({}));
+        match crate::logfile::init_from_config(&data_dir, &logging_config) {
+            Ok(path) => tracing::info!("log file: {}", path.display()),
+            Err(err) => tracing::warn!("log file unavailable: {}", err),
+        }
     }
 
     let http_port_cfg = read_config_port(&data_dir).unwrap_or(port);
