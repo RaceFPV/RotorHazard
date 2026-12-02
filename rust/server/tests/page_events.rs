@@ -23,42 +23,10 @@ const NOT_EVENTS: &[&str] = &["emit_fn_name"];
 
 /// Events the reference server emits that the Rust server does not, yet.
 const KNOWN_GAPS: &[(&str, &str)] = &[
-    // Announcer callouts: emitted from the lap path during a race.
-    ("phonetic_data", "announcer lap call"),
-    ("phonetic_leader", "announcer leader change"),
-    ("phonetic_split_call", "announcer split call"),
-    ("pause_speaking_queue", "announcer queue control"),
-    ("resume_speaking_queue", "announcer queue control"),
-    ("stage_ready", "announcer staging tone"),
-    ("stop_timer", "announcer timer stop"),
-    ("audio_owner", "audio owner election"),
-    // Node tuning pushed to the run page.
-    ("node_crossing_change", "per-node crossing flag push"),
-    ("cluster_connect_change", "cluster connect/disconnect tone"),
-    ("first_pass_registered", "first-pass flag push"),
-    ("frequency_set", "frequency change push"),
-    ("lap_edited", "lap edit push"),
-    // Settings, config and Pi control.
-    ("send_config_file", "config download"),
-    ("refresh_page", "forced page reload"),
-    ("server_restarting", "restart notice"),
-    ("restart_server", "server restart handler"),
-    ("restart_required", "restart-required notice"),
-    ("restart_not_required", "restart-not-required notice"),
-    ("kill_server", "server shutdown handler"),
-    ("reboot_pi", "Pi reboot handler"),
-    ("shutdown_pi", "Pi shutdown handler"),
-    ("update_server_messages", "server message banner"),
-    // Heat and format pages.
-    ("heat_expanded", "expanded heat push"),
-    ("recent_heat_data", "recent heats for a class"),
-    ("reset_confirm", "reset confirmation"),
-    ("database_upload_done", "database upload result"),
-    ("database_delete_done", "database delete result"),
-    // IMD analysis and firmware update page.
-    ("imdtabler_rating", "IMD rating result"),
-    ("upd_set_info_text", "firmware update status text"),
-    ("upd_enable_update_button", "firmware update re-enable"),
+    // The split pass callout has nothing to hook: the Rust timer has no
+    // sensor-split path (split timing is a whole subsystem the Python timer
+    // gets from its node interface), so there is no split event to announce.
+    ("phonetic_split_call", "split timing is not implemented in the Rust timer"),
 ];
 
 fn files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {

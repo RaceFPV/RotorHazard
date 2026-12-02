@@ -72,6 +72,18 @@ pub fn stage_race(state: &SharedState) {
     }
 
     emit_race_status(state);
+    // Python: emit_race_stage -> stage_ready with the staging timing the page
+    // needs to play the start tones
+    broadcast(
+        state,
+        "stage_ready",
+        json!({
+            "start_delay_min": delay_ms,
+            "start_delay_max": delay_ms,
+            "staging_tones": tones,
+            "staging_fixed_tones": tones,
+        }),
+    );
     state.actions_engine.do_actions(state, "raceStage", &json!({}));
     crate::socket::emit_plugin_event(state, "raceStage", &json!({}));
     state.vrx_manager.do_race_stage(&json!({}));
@@ -200,6 +212,69 @@ pub fn simulate_lap(state: &SharedState, node_index: usize) {
 
 /// Registers a lap on the given node at the given monotonic time, if the
 /// race is running (the shared crossing-to-lap path).
+/// Pilot fields the announcer needs (Python: emit_phonetic_data reads the
+/// pilot row: phonetic callsign, callsign, team).
+fn pilot_voice(conn: &rusqlite::Connection, pilot_id: Option<i64>) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(pid) = pilot_id else {
+        return (None, None, None);
+    };
+    conn.query_row(
+        "SELECT callsign, phonetic, team FROM pilot WHERE id = ?1",
+        [pid],
+        |row| {
+            Ok((
+                row.get::<_, String>(0).ok(),
+                row.get::<_, Option<String>>(1).ok().flatten(),
+                row.get::<_, Option<String>>(2).ok().flatten(),
+            ))
+        },
+    )
+    .map(|(callsign, phonetic, team)| {
+        let spoken = phonetic
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| callsign.clone());
+        (callsign, spoken, team)
+    })
+    .unwrap_or((None, None, None))
+}
+
+/// Announcer lap call (Python: emit_phonetic_data).
+fn emit_phonetic_lap(
+    state: &SharedState,
+    node_index: usize,
+    pilot_id: Option<i64>,
+    lap_number: i64,
+    lap_time: f64,
+    leader_flag: bool,
+    node_finished: bool,
+) {
+    let (callsign, spoken, team) = db::with_db(state, |conn| pilot_voice(conn, pilot_id));
+    let payload = json!({
+        "lap": lap_number,
+        "raw_time": lap_time,
+        "phonetic": crate::results::phonetic_time_str(lap_time),
+        "team_phonetic": team,
+        "team_short_phonetic": serde_json::Value::Null,
+        "leader_flag": leader_flag,
+        "node_finished": node_finished,
+        "pilot": spoken,
+        "callsign": callsign,
+        "pilot_id": pilot_id,
+    });
+    broadcast(state, "phonetic_data", payload);
+    let _ = node_index;
+}
+
+/// Announcer leader change (Python: emit_phonetic_leader).
+fn emit_phonetic_leader(state: &SharedState, pilot_id: Option<i64>) {
+    let (callsign, spoken, _team) = db::with_db(state, |conn| pilot_voice(conn, pilot_id));
+    broadcast(
+        state,
+        "phonetic_leader",
+        json!({"pilot": spoken, "callsign": callsign, "pilot_id": pilot_id}),
+    );
+}
+
 pub fn register_lap_at(state: &SharedState, node_index: usize, now: f64) {
     let mut race = state.race.lock().unwrap();
     if race.race_status != RACE_STATUS_RACING {
@@ -224,6 +299,36 @@ pub fn register_lap_at(state: &SharedState, node_index: usize, now: f64) {
             peak_rssi: None,
         });
     }
+    // announcer facts, read before the race lock is dropped
+    let lap_number = race
+        .node_laps
+        .get(node_index)
+        .map(|laps| laps.iter().filter(|l| !l.deleted).count() as i64)
+        .unwrap_or(0);
+    let lap_time_value = race
+        .node_laps
+        .get(node_index)
+        .and_then(|laps| laps.last())
+        .map(|l| l.lap_time)
+        .unwrap_or(0.0);
+    let pilot_for_call = race.node_pilots.get(node_index).copied().flatten();
+    // leader before/after this lap, by completed laps (ties keep the earlier
+    // seat, which is what the reference timer does)
+    let leader_before = leader_seat(&race);
+    let leader_after = {
+        let mut best: Option<(usize, i64)> = None;
+        for (seat, laps) in race.node_laps.iter().enumerate() {
+            let count = laps.iter().filter(|l| !l.deleted).count() as i64;
+            if count == 0 {
+                continue;
+            }
+            match best {
+                Some((_, best_count)) if count <= best_count => {}
+                _ => best = Some((seat, count)),
+            }
+        }
+        best.map(|(seat, _)| seat)
+    };
     drop(race);
 
     let node_data = payloads::build_node_data_live(state);
@@ -277,6 +382,47 @@ pub fn register_lap_at(state: &SharedState, node_index: usize, now: f64) {
     });
     state.actions_engine.do_actions(state, "raceLapRecorded", &args);
     crate::socket::emit_plugin_event(state, "raceLapRecorded", &args);
+
+    // Announcer callouts (Python emits these from the lap path)
+    let became_leader = leader_after == Some(node_index) && leader_before != Some(node_index);
+    if lap_number == 1 {
+        // first crossing for this seat (Python: emit_first_pass_registered)
+        broadcast(state, "first_pass_registered", json!({"node_index": node_index}));
+        // a seat that has crossed is now flagged as crossing on the run page
+        broadcast(
+            state,
+            "node_crossing_change",
+            json!({"node_index": node_index, "crossing_flag": true}),
+        );
+    }
+    emit_phonetic_lap(
+        state,
+        node_index,
+        pilot_for_call,
+        lap_number,
+        lap_time_value,
+        became_leader,
+        false,
+    );
+    if became_leader {
+        emit_phonetic_leader(state, pilot_for_call);
+    }
+}
+
+/// The seat with the most completed laps, if anyone has completed one.
+fn leader_seat(race: &crate::state::RaceState) -> Option<usize> {
+    let mut best: Option<(usize, i64)> = None;
+    for (seat, laps) in race.node_laps.iter().enumerate() {
+        let count = laps.iter().filter(|l| !l.deleted).count() as i64;
+        if count == 0 {
+            continue;
+        }
+        match best {
+            Some((_, best_count)) if count <= best_count => {}
+            _ => best = Some((seat, count)),
+        }
+    }
+    best.map(|(seat, _)| seat)
 }
 
 /// Stops the race (registers no more laps) and moves to DONE.
@@ -289,6 +435,8 @@ pub fn stop_race(state: &SharedState) {
         }
     }
     emit_race_status(state);
+    // Python: emit_race_stop -> stop_timer (the page stops its timer display)
+    broadcast(state, "stop_timer", serde_json::Value::Null);
     state.led_manager.trigger("raceStop", &json!({}));
     state.led_manager.trigger_idle(RACE_STATUS_DONE);
     state.vrx_manager.do_race_stop(&json!({}));
@@ -523,6 +671,21 @@ pub fn save_laps(state: &SharedState) -> bool {
         });
         crate::socket::emit_plugin_event(state, "lapsSave", &json!({"race_id": race_id}));
         broadcast(&state, "race_saved", json!({}));
+        // Python: emit_recent_heats — the format page's recent-heats list
+        {
+            let heats: Vec<i64> = db::with_db(state, |conn| {
+                let mut ids = Vec::new();
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT DISTINCT heat_id FROM saved_race_meta ORDER BY id DESC LIMIT 20",
+                ) {
+                    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, i64>(0)) {
+                        ids.extend(rows.flatten());
+                    }
+                }
+                ids
+            });
+            broadcast(&state, "recent_heat_data", json!({"class": serde_json::Value::Null, "heats": heats}));
+        }
         // Results page payload (Python: emit_result_data after a save)
         let results_payload = db::with_db(state, crate::pagecache::build);
         broadcast(&state, "result_data", results_payload);

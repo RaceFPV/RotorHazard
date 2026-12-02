@@ -397,6 +397,8 @@ async fn main() {
         tracing::info!("Mock signal {} active", setting);
     }
     socket::register_handlers(io, state.clone());
+    // Python: update_server_messages pushes the UI banner text to every client
+    socket::broadcast(&state, "update_server_messages", json!(""));
 
     // mock-node update loop at MOCK_UPDATE_INTERVAL (MockInterface.update),
     // and a separate fixed 0.5s heartbeat broadcast (heartbeat_thread_function)

@@ -102,6 +102,8 @@ pub fn register_handlers(io: SocketIo, state: SharedState) {
             parse_basic_auth_ok(parts.headers.clone(), &state)
         };
         socket.extensions.insert(authed);
+        // Python: emit_audio_owner — the tab that asks plays this machine's audio
+        let _ = socket.emit("audio_owner", &json!({"owner": true}));
 
         // Server Log live tail (Python: SocketForwardHandler -> 'hardware_log')
         {
@@ -1030,6 +1032,16 @@ fn register_crud_handlers(socket: SocketRef, _state: SharedState) {
                 }
             }
         });
+        // Python: emit_heat_expanded — the format page redraws one heat
+        {
+            let expanded = db::with_db(&state, |conn| payloads::build_heat_data(conn, &state.race.lock().unwrap()));
+            if let Some(heat) = expanded["heats"]
+                .as_array()
+                .and_then(|list| list.iter().find(|h| h["id"] == heat_id).cloned())
+            {
+                broadcast(&state, "heat_expanded", json!({"heat": heat}));
+            }
+        }
         // if current heat altered, refresh live node pilots
         // (lock order: DB first, then race -- never hold race across db calls)
         {
@@ -1372,7 +1384,7 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
         }
     });
 
-    socket.on("restore_deleted_lap", move |_: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+    socket.on("restore_deleted_lap", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
         let data = data.0;
         let node = data.get("node").and_then(|v| v.as_i64());
@@ -1394,7 +1406,7 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
         }
     });
 
-    socket.on("delete_last_lap", move |_: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+    socket.on("delete_last_lap", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
         let data = data.0;
         if let Some(node) = data.get("node").and_then(|v| v.as_i64()) {
@@ -1406,6 +1418,22 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
                     }
                 }
             }
+            // Python: emit_lap_edited('deleted') — requester only
+            let (pilot_id, lap_number) = {
+                let race = state.race.lock().unwrap();
+                (
+                    race.node_pilots.get(node as usize).copied().flatten(),
+                    race.node_laps
+                        .get(node as usize)
+                        .map(|laps| laps.iter().filter(|l| !l.deleted).count() as i64)
+                        .unwrap_or(0),
+                )
+            };
+            let _ = sock.emit(
+                "lap_edited",
+                &json!({"action": "deleted", "pilot_id": pilot_id,
+                        "node_index": node, "lap_number": lap_number}),
+            );
             let payload = db::with_db(&state, |conn| {
                 let race = state.race.lock().unwrap();
                 payloads::build_current_laps(conn, &race)
@@ -1414,7 +1442,7 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
         }
     });
 
-    socket.on("restore_last_deleted_lap", move |_: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+    socket.on("restore_last_deleted_lap", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
         let data = data.0;
         if let Some(node) = data.get("node").and_then(|v| v.as_i64()) {
@@ -1426,6 +1454,22 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
                     }
                 }
             }
+            // Python: emit_lap_edited('restored') — requester only
+            let (pilot_id, lap_number) = {
+                let race = state.race.lock().unwrap();
+                (
+                    race.node_pilots.get(node as usize).copied().flatten(),
+                    race.node_laps
+                        .get(node as usize)
+                        .map(|laps| laps.iter().filter(|l| !l.deleted).count() as i64)
+                        .unwrap_or(0),
+                )
+            };
+            let _ = sock.emit(
+                "lap_edited",
+                &json!({"action": "restored", "pilot_id": pilot_id,
+                        "node_index": node, "lap_number": lap_number}),
+            );
             let payload = db::with_db(&state, |conn| {
                 let race = state.race.lock().unwrap();
                 payloads::build_current_laps(conn, &race)
@@ -1965,6 +2009,8 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
         let calc_result = crate::phase3::calc_heat_pilots(&state, heat_id);
         let payload = crate::phase3::build_heat_plan_result(&state, heat_id, &calc_result, &[]);
         broadcast(&state, "heat_plan_result", payload);
+        // Python: on_calc_reset answers the reset with a confirmation event
+        broadcast(&state, "reset_confirm", Value::Null);
     });
 
     socket.on("confirm_heat_plan", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
@@ -2035,6 +2081,89 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
     });
 }
 
+/// Settings-page handlers the reference server exposes: config download, the
+/// three host actions and the restart notice. All admin-gated.
+fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
+    socket.on("download_settings", move |sock: SocketRef, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        let data_dir = state.data_dir.clone();
+        let built = tokio::task::spawn_blocking(move || -> Option<(String, String)> {
+            let config = std::fs::read(format!("{}/config.json", data_dir)).ok()?;
+            let name = format!(
+                "rh_config_{}.json",
+                chrono::Local::now().format("%Y%m%d_%H%M%S")
+            );
+            use base64::Engine as _;
+            let body = base64::engine::general_purpose::STANDARD.encode(config);
+            Some((name, body))
+        })
+        .await
+        .ok()
+        .flatten();
+        match built {
+            Some((file_name, file_data)) => {
+                let _ = sock.emit(
+                    "send_config_file",
+                    &json!({"file_name": file_name, "file_data": file_data}),
+                );
+            }
+            None => tracing::warn!("could not read config.json for download"),
+        }
+    });
+
+    // Python: on_kill_server — announce, then stop the process (systemd restarts
+    // it if the unit is configured that way).
+    socket.on("kill_server", move |sock: SocketRef, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        tracing::info!("Killing RotorHazard server");
+        broadcast(&state, "kill_server", Value::Null);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            std::process::exit(0);
+        });
+    });
+
+    socket.on("restart_server", move |sock: SocketRef, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        tracing::info!("Restarting RotorHazard server");
+        broadcast(&state, "restart_server", Value::Null);
+        broadcast(&state, "server_restarting", Value::Null);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            std::process::exit(0);
+        });
+    });
+
+    socket.on("reboot_pi", move |sock: SocketRef, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        tracing::info!("Rebooting host on admin request");
+        broadcast(&state, "reboot_pi", Value::Null);
+        let _ = std::process::Command::new("sudo")
+            .args(["-n", "systemctl", "reboot"])
+            .status();
+    });
+
+    socket.on("shutdown_pi", move |sock: SocketRef, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        tracing::info!("Shutting host down on admin request");
+        broadcast(&state, "shutdown_pi", Value::Null);
+        let _ = std::process::Command::new("sudo")
+            .args(["-n", "systemctl", "poweroff"])
+            .status();
+    });
+
+    socket.on("refresh_page", move |sock: SocketRef, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        broadcast(&state, "refresh_page", Value::Null);
+    });
+}
+
 fn register_export_import_handlers(socket: SocketRef, _state: SharedState) {
     socket.on("export_database", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
@@ -2092,13 +2221,17 @@ fn register_export_import_handlers(socket: SocketRef, _state: SharedState) {
         let ok = crate::export_import::run_import(&state, source_data, &data);
         if ok {
             broadcast(&state, "database_restore_done", json!({}));
+            broadcast(&state, "database_upload_done", json!({"ok": true, "message": ""}));
         } else {
+            broadcast(
+                &state,
+                "database_upload_done",
+                json!({"ok": false, "message": "Data import failed. (See log)"}),
+            );
             crate::socket::emit_priority_message(&state, "Data import failed. (See log)", true);
         }
     });
-}
 
-fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
     socket.on("set_profile", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
             if !socket_authed(&sock, &state) { return; }
@@ -2169,6 +2302,7 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
             );
         }
         tracing::info!("Frequency set: Node {} band={:?} ch={:?} freq={}", node + 1, band, chan, freq);
+        broadcast(&state, "frequency_set", json!({"node": node, "frequency": freq}));
         let payload = db::with_db(&state, payloads::build_frequency_data);
         broadcast(&state, "frequency_data", payload);
     });
@@ -2307,6 +2441,7 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
         let mode = data.get("mode").and_then(|v| v.as_str()).unwrap_or("split").to_string();
         tracing::info!("Joined cluster as '{}' timer", mode);
         state.cluster_joined.store(true, std::sync::atomic::Ordering::Relaxed);
+        broadcast(&state, "cluster_connect_change", json!({"connect_flag": true}));
         // split mode: first join backs up and clears race data so the
         // primary's races are not stored here
         if mode != "mirror" {
@@ -2390,6 +2525,13 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
             freqs
         };
         let payload = crate::imdtabler::run(&state.data_dir, &freqs);
+        // Python: emit_imdtabler_rating -> {imd_rating}
+        let rating = payload
+            .get("imd_rating")
+            .cloned()
+            .or_else(|| payload.get("rating").cloned())
+            .unwrap_or(Value::Null);
+        broadcast(&state, "imdtabler_rating", json!({"imd_rating": rating}));
         let _ = sock.emit("imdtabler_data", &payload);
     });
 
@@ -2465,12 +2607,19 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
             if !socket_authed(&sock, &state) { return; }
         let data = data.0;
         let Some(src_file) = data.get("src_file_str").and_then(|v| v.as_str()).map(|s| s.to_string()) else { return };
+        // Python: upd_set_info_text carries the status line the page prints
+        broadcast(
+            &state,
+            "upd_set_info_text",
+            json!("Updating firmware from the uploaded file..."),
+        );
         // take the port from the first hardware node (Python's
         // get_fwupd_serial_name for the S32_BPill)
         let node = state.hardware.lock().unwrap().as_ref().and_then(|hw| hw.nodes.first().cloned());
         let Some(node) = node else {
             let _ = sock.emit("upd_messages_init", &json!("No hardware node available for firmware update"));
             let _ = sock.emit("upd_messages_finish", &json!({}));
+            broadcast(&state, "upd_enable_update_button", Value::Null);
             return;
         };
         let msg = format!("Performing node update, port='{}', file: {}", node.port, src_file);
@@ -2765,6 +2914,16 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
                 }
             }
             tracing::info!("config set: {}.{} = {}", section, key, value);
+            // Python asks for a restart when a startup-only item changed.
+            const RESTART_ITEMS: &[&str] = &[
+                "HTTP_PORT", "SERIAL_PORTS", "MOCK_NODES", "CORS_ALLOWED_HOSTS",
+                "ADMIN_SOCKET_AUTH", "DEBUG",
+            ];
+            if section == "GENERAL" && RESTART_ITEMS.contains(&key) {
+                broadcast(&state, "restart_required", Value::Null);
+            } else {
+                broadcast(&state, "restart_not_required", Value::Null);
+            }
         }
         // note: set_config does not emit config_update; clients re-request
         // config via load_data (characterized behavior)
@@ -2810,6 +2969,22 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
         })();
         if result.is_some() {
             broadcast(&state, "database_bkp_done", json!({}));
+        }
+    });
+
+    // Python: on_delete_backup -> database_delete_done {file_name}
+    socket.on("delete_backup", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        let Some(file_name) = data.0.get("file_name").and_then(|v| v.as_str()) else { return };
+        // never escape the backup directory
+        if file_name.contains('/') || file_name.contains("..") {
+            return;
+        }
+        let path = format!("{}/db_bkp/{}", state.data_dir, file_name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => broadcast(&state, "database_delete_done", json!({"file_name": file_name})),
+            Err(err) => tracing::warn!("could not delete backup {}: {}", file_name, err),
         }
     });
 
@@ -2980,6 +3155,13 @@ pub fn emit_priority_message(state: &SharedState, message: &str, interrupt: bool
         "priority_message",
         json!({"message": message, "interrupt": interrupt, "caller": Value::Null}),
     );
+    // Python pauses the client speak queue for an interrupt and resumes it
+    // afterwards; a standard message just resumes.
+    if interrupt {
+        broadcast(state, "pause_speaking_queue", json!({"timeout": 3}));
+    } else {
+        broadcast(state, "resume_speaking_queue", Value::Null);
+    }
     state
         .led_manager
         .trigger(
