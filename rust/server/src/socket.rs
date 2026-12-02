@@ -607,8 +607,8 @@ fn handle_load_data(socket: &SocketRef, state: &SharedState, data: Data<Value>) 
                 let _ = socket.emit("heat_attribute_types", &json!({"attributes": []}));
             }
             "pi_time" => {
-                // Python: pi_time carries the host clock the pages display.
-                let _ = socket.emit("pi_time", &json!({"pi_time": chrono::Local::now().to_rfc3339()}));
+                // same shape as the event above: seconds on the server clock
+                let _ = socket.emit("pi_time", &json!({"pi_time_s": crate::state::monotonic()}));
             }
             "result_data" => {
                 // Python: emit_result_data(nobroadcast=True) — the requesting
@@ -2102,6 +2102,13 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
         // then the characterized cleanup: known-but-unavailable tokens clear
         let text = crate::phase3::expand_callout(&state, &filled);
         let _ = sock.emit("callout_text", &json!({"callout": callout, "text": text}));
+    });
+
+    // Python: on_get_pi_time — the page samples this to measure clock offset;
+    // the run/current pages hide their "Sync / Acquiring" warning once the
+    // samples are within threshold, which never happened without this reply.
+    socket.on("get_pi_time", move |sock: SocketRef, _s: State<SharedState>| async move {
+        let _ = sock.emit("pi_time", &json!({"pi_time_s": crate::state::monotonic()}));
     });
 
     socket.on("get_server_time", move |_: SocketRef, ack: AckSender, _s: State<SharedState>| async move {

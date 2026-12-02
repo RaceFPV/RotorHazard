@@ -221,3 +221,29 @@ fn run_page_renders_one_panel_per_node() {
     client.disconnect();
     server.stop();
 }
+
+#[test]
+fn get_pi_time_answers_with_the_server_clock() {
+    // The run/current pages sample this to measure offset; without a reply the
+    // "Sync / Acquiring" warning never clears.
+    let mut server = spawn_server();
+    let mut client = SocketClient::connect(&server.base_url);
+    std::thread::sleep(Duration::from_millis(400));
+    client.drain();
+
+    client.emit("get_pi_time", &json!(null));
+    let payload = client.wait_for("pi_time", T);
+    let pi_time = payload["pi_time_s"]
+        .as_f64()
+        .expect("pi_time_s is a number of seconds");
+    assert!(pi_time >= 0.0, "pi_time_s: {}", pi_time);
+    // monotonic seconds since start, so a small positive number
+    assert!(
+        pi_time < 1_000_000.0,
+        "pi_time_s looks like epoch milliseconds: {}",
+        pi_time
+    );
+
+    client.disconnect();
+    server.stop();
+}
