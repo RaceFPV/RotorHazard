@@ -195,3 +195,29 @@ fn led_solid_and_use_effect_do_not_disturb_the_session() {
     client.disconnect();
     server.stop();
 }
+
+#[test]
+fn run_page_renders_one_panel_per_node() {
+    let mut server = spawn_server();
+    let mut client = SocketClient::connect(&server.base_url);
+    std::thread::sleep(Duration::from_millis(400));
+    client.drain();
+
+    // Grow the profile past the node count, as a stray seat assignment does.
+    client.emit("set_frequency", &json!({"node": 9, "frequency": 5800}));
+    std::thread::sleep(Duration::from_millis(600));
+
+    let mut resp = ureq::get(&format!("{}/run", server.base_url))
+        .call()
+        .expect("GET /run");
+    let body = resp.body_mut().read_to_string().unwrap_or_default();
+    let panels = body.matches("class=\"node\" id=\"node-").count();
+    assert_eq!(
+        panels, 8,
+        "the page must draw one panel per node, not per profile entry ({} found)",
+        panels
+    );
+
+    client.disconnect();
+    server.stop();
+}

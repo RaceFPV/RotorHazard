@@ -194,11 +194,15 @@ pub fn page_context(path: &str, state: &crate::state::SharedState) -> serde_json
         let profile_id = crate::db::current_profile_id(conn);
         crate::db::profile_frequencies(conn, profile_id)
     });
-    let nodes: Vec<serde_json::Value> = freqs
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, _, f))| *f != 0)
-        .map(|(idx, (_, _, f))| json!({"freq": f, "index": idx}))
+    // One panel per interface node (Python renders the node list). The profile
+    // can carry more frequency entries than there are nodes -- a stray 9th
+    // entry made a 2-node timer draw 9 panels, seven of them dead.
+    let node_count = state.node_count();
+    let nodes: Vec<serde_json::Value> = (0..node_count)
+        .map(|idx| {
+            let freq = freqs.get(idx).map(|entry| entry.2).unwrap_or(0);
+            json!({"freq": freq, "index": idx})
+        })
         .collect();
 
     match path {
