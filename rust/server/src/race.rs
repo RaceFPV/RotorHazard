@@ -464,7 +464,15 @@ pub fn save_laps(state: &SharedState) -> bool {
     // snapshot race data first, then release the race lock before DB work
     let snapshot = {
         let race = state.race.lock().unwrap();
-        if race.race_status != RACE_STATUS_DONE || race.current_heat.is_none() {
+        if race.race_status != RACE_STATUS_DONE {
+            return false;
+        }
+        if race.current_heat.is_none() {
+            // Python: do_save_actions with heat_id NONE goes to
+            // discard_laps(saved=True) -- clearing to READY. Refusing left the
+            // race stuck in DONE with no way back to staging but discard.
+            drop(race);
+            discard_laps(state);
             return false;
         }
         Some((

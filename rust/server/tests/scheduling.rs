@@ -150,3 +150,51 @@ fn race_status_carries_the_timer_anchors() {
     client.disconnect();
     server.stop();
 }
+
+#[test]
+fn saving_without_a_heat_returns_to_ready_and_restages() {
+    // save_laps refused when current_heat was None, leaving the race stuck in
+    // DONE: the operator could not stage another race until they discarded.
+    let mut server = spawn_server();
+    let mut client = SocketClient::connect(&server.base_url);
+    std::thread::sleep(Duration::from_millis(400));
+    client.drain();
+
+    client.emit("stage_race", &json!(null));
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    loop {
+        let v = client.wait_for("race_status", deadline.saturating_duration_since(std::time::Instant::now()));
+        if v["race_status"].as_i64() == Some(1) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never reached RACING");
+    }
+    client.emit("stop_race", &json!(null));
+    std::thread::sleep(Duration::from_millis(800));
+    client.drain();
+
+    client.emit("save_laps", &json!(null));
+    let saved = client.wait_for("race_status", T);
+    assert_eq!(
+        saved["race_status"].as_i64(),
+        Some(0),
+        "saving with no heat must clear to READY, got {:?}",
+        saved["race_status"]
+    );
+
+    client.emit("stage_race", &json!(null));
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    loop {
+        let v = client.wait_for("race_status", deadline.saturating_duration_since(std::time::Instant::now()));
+        if v["race_status"].as_i64() == Some(1) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the race could not be staged again after saving"
+        );
+    }
+
+    client.disconnect();
+    server.stop();
+}
