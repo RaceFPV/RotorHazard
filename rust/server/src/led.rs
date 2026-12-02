@@ -1260,6 +1260,14 @@ impl LedManager {
 
     /// manager.clear(): turn the strip off.
     #[allow(dead_code)]
+    /// Live brightness change (Python: LedStripObj.setBrightness + show).
+    pub fn set_brightness(&self, level: u8) {
+        if let Ok(mut strip) = self.strip.lock() {
+            strip.set_brightness(level);
+            strip.show();
+        }
+    }
+
     pub fn clear(&self) {
         self.trigger("manual", &json!({"time": 0, "preventIdle": true}));
     }

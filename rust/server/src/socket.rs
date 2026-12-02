@@ -363,6 +363,7 @@ pub fn register_handlers(io: SocketIo, state: SharedState) {
         register_crud_handlers(socket.clone(), state.clone());
         register_race_handlers(socket.clone(), state.clone());
         register_settings_handlers(socket.clone(), state.clone());
+        register_led_handlers(socket.clone(), state.clone());
         register_export_import_handlers(socket.clone(), state.clone());
     });
 }
@@ -2119,6 +2120,137 @@ fn emit_cfg_files_list(state: &SharedState, select_file: Option<String>) {
             "cfg_files": if files.is_empty() { Value::Null } else { json!(files) },
             "select_file": select_file,
         }),
+    );
+}
+
+/// `#rrggbb` (or bare hex) to the packed colour the LED effects take.
+fn hex_color_to_u32(value: &str) -> Option<u32> {
+    let hex = value.trim().trim_start_matches('#');
+    u32::from_str_radix(hex, 16).ok()
+}
+
+/// Run-page message box and the LED controls. Python: on_broadcast_message,
+/// on_use_led_effect, on_LED_solid, on_LED_brightness, on_set_led_effect.
+fn register_led_handlers(socket: SocketRef, _state: SharedState) {
+    socket.on(
+        "broadcast_message",
+        move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let message = data
+                .0
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if message.is_empty() {
+                return;
+            }
+            let interrupt = data
+                .0
+                .get("interrupt")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            emit_priority_message(&state, &message, interrupt);
+        },
+    );
+
+    socket.on(
+        "use_led_effect",
+        move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let Some(effect) = data.0.get("effect").and_then(|v| v.as_str()) else { return };
+            let mut args = data
+                .0
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if let Some(color) = data.0.get("color").and_then(|v| v.as_str()) {
+                if let Some(rgb) = hex_color_to_u32(color) {
+                    args["color"] = json!(rgb);
+                }
+            }
+            state.led_manager.set_event_effect("LED_MANUAL", effect);
+            state.led_manager.trigger("LED_MANUAL", &args);
+        },
+    );
+
+    socket.on(
+        "LED_solid",
+        move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            if data.0.get("off").and_then(|v| v.as_bool()).unwrap_or(false) {
+                state.led_manager.clear();
+                return;
+            }
+            let red = data.0.get("red").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+            let green = data.0.get("green").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+            let blue = data.0.get("blue").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+            state.led_manager.set_event_effect("LED_MANUAL", "stripColor");
+            state
+                .led_manager
+                .trigger("LED_MANUAL", &json!({"red": red, "green": green, "blue": blue}));
+        },
+    );
+
+    socket.on(
+        "LED_brightness",
+        move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let level = data
+                .0
+                .get("brightness")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(32)
+                .min(255) as u8;
+            state.led_manager.set_brightness(level);
+            crate::phase3::persist_config_item(
+                &state.data_dir,
+                "LED",
+                "ledBrightness",
+                &json!(level),
+            );
+        },
+    );
+
+    socket.on(
+        "set_led_event_effect",
+        move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let (Some(event), Some(effect)) = (
+                data.0.get("event").and_then(|v| v.as_str()),
+                data.0.get("effect").and_then(|v| v.as_str()),
+            ) else {
+                return;
+            };
+            state.led_manager.set_event_effect(event, effect);
+
+            // persist the assignment map (Python: LED.ledEffects JSON)
+            let path = format!("{}/config.json", state.data_dir);
+            let mut config: Value = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_else(|| json!({}));
+            let mut effects = config
+                .pointer("/LED/ledEffects")
+                .and_then(|v| v.as_str())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .unwrap_or_else(|| json!({}));
+            if let Some(map) = effects.as_object_mut() {
+                map.insert(event.to_string(), json!(effect));
+            }
+            crate::phase3::persist_config_item(
+                &state.data_dir,
+                "LED",
+                "ledEffects",
+                &json!(effects.to_string()),
+            );
+        },
     );
 }
 
