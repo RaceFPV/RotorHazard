@@ -7,7 +7,7 @@
 //! asset, else the repository archive at the tag.
 
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;

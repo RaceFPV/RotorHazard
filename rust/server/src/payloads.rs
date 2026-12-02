@@ -226,17 +226,6 @@ pub fn build_node_data_live(state: &SharedState) -> Value {
     })
 }
 
-pub fn build_node_data(race: &RaceState) -> Value {
-    let n = race.node_laps.len();
-    json!({
-        "node_peak_rssi": vec![0; n],
-        "node_nadir_rssi": vec![0; n],
-        "pass_peak_rssi": vec![0; n],
-        "pass_nadir_rssi": vec![0; n],
-        "debug_pass_count": race.node_laps.iter().map(|l| l.len()).collect::<Vec<_>>(),
-    })
-}
-
 pub fn build_race_status(conn: &Connection, race: &RaceState) -> Value {
     let format_id = race.format_id;
     let (unlimited_time, race_time_sec) = conn

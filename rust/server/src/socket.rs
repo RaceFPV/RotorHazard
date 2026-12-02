@@ -1385,7 +1385,7 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
         }
     });
 
-    socket.on("restore_deleted_lap", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+    socket.on("restore_deleted_lap", move |_sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
         let data = data.0;
         let node = data.get("node").and_then(|v| v.as_i64());
@@ -2267,7 +2267,7 @@ fn register_led_handlers(socket: SocketRef, _state: SharedState) {
 
             // persist the assignment map (Python: LED.ledEffects JSON)
             let path = format!("{}/config.json", state.data_dir);
-            let mut config: Value = std::fs::read_to_string(&path)
+            let config: Value = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_else(|| json!({}));
