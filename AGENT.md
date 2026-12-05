@@ -477,7 +477,9 @@ Without the bridge: no plugins, no problem. The server is pure Rust.
   a booting C5 in a reset loop (88 opens in four minutes on the bench).
 - Always rewrite the profile frequency on adoption: a freshly booted board
   sits on its firmware defaults even when the in-memory value matches, so the
-  seat looks active but hears nothing.
+  seat looks active but hears nothing. A reboot resets every seat, so mark all
+  seats on the port for restore, and read the wanted value from the current
+  profile (not node.frequency, which still holds the pre-reboot reading).
 - `restart_server` re-execs on Unix and spawns a delayed replacement on
   Windows (`RH_RESTART_DELAY_MS`); a bare exit only works under systemd.
 

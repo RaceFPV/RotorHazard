@@ -2416,11 +2416,12 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
         broadcast(&state, "server_restarting", Value::Null);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            // Python re-executes itself (os.execv).  exit() alone left a
-            // Windows install dead because nothing restarts the process.
-            if !crate::restart::restart_process() {
-                std::process::exit(0);
-            }
+            // Python re-executes itself (os.execv).  On Unix exec() replaces
+            // this image and never returns; on Windows a replacement process
+            // was spawned, so this one must exit or it keeps the port and the
+            // child panics on bind.  Either way the old process goes away.
+            crate::restart::restart_process();
+            std::process::exit(0);
         });
     });
 
