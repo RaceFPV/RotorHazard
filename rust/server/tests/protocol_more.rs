@@ -352,3 +352,29 @@ fn test_cluster_join_and_heartbeat() {
         assert!((now_ms - ts).abs() < 60000.0);
     });
 }
+
+// The restart control must replace the process and come back serving the same
+// data dir/port. A bare exit passes any test that only checks the log, so this
+// waits for /api/status to answer again on the same URL.
+#[test]
+fn test_restart_server_comes_back() {
+    let mut server = common::spawn_server();
+    let client = SocketClient::connect(&server.base_url);
+    std::thread::sleep(Duration::from_millis(400));
+    client.drain();
+    // settings page: socket.emit('restart_server')  (no payload)
+    client.emit("restart_server", &json!(null));
+
+    let mut came_back = false;
+    for _ in 0..75 {
+        std::thread::sleep(Duration::from_millis(200));
+        if let Ok(v) = http_get_json(&format!("{}/api/status", server.base_url)) {
+            if v["status"]["server_info"]["release_version"].as_str().is_some() {
+                came_back = true;
+                break;
+            }
+        }
+    }
+    assert!(came_back, "server did not come back after restart_server");
+    server.stop();
+}

@@ -116,17 +116,34 @@ class UiBugsTest(unittest.TestCase):
 
     def test_frequency_presets_apply_the_named_table(self):
         before = self._load(['frequency_data'], 'frequency_data')['fdata']
+        tables = {
+            'RB-4': [('R', 1, 5658), ('R', 3, 5732),
+                     ('R', 6, 5843), ('R', 7, 5880)],
+            'RB-8': [('R', 1, 5658), ('R', 2, 5695), ('R', 3, 5732),
+                     ('R', 4, 5769), ('R', 5, 5806), ('R', 6, 5843),
+                     ('R', 7, 5880), ('R', 8, 5917)],
+            'IMD5C': [('R', 1, 5658), ('R', 2, 5695), ('F', 2, 5760),
+                      ('F', 4, 5800), ('E', 5, 5885)],
+            'IMD6C': [('R', 1, 5658), ('R', 2, 5695), ('F', 2, 5760),
+                      ('F', 4, 5800), ('R', 7, 5880), ('R', 8, 5917)],
+        }
         try:
+            for preset, table in tables.items():
+                self.client.drain()
+                self.client.emit('set_frequency_preset', {'preset': preset})
+                fdata = self.client.wait_for('frequency_data', timeout=5)[-1]['fdata']
+                got = [(e['band'], e['channel'], e['frequency']) for e in fdata]
+                self.assertEqual(got[:len(table)], table, preset)
+                for entry in fdata[len(table):]:
+                    self.assertEqual(entry['frequency'], 0,
+                                     '{}: seats past the preset'.format(preset))
+
+            # All-N1 copies seat 1 (R1/5658 after IMD6C) to every seat
             self.client.drain()
-            self.client.emit('set_frequency_preset', {'preset': 'RB-4'})
+            self.client.emit('set_frequency_preset', {'preset': 'All-N1'})
             fdata = self.client.wait_for('frequency_data', timeout=5)[-1]['fdata']
             got = [(e['band'], e['channel'], e['frequency']) for e in fdata]
-            self.assertEqual(got[:4],
-                             [('R', 1, 5658), ('R', 3, 5732),
-                              ('R', 6, 5843), ('R', 7, 5880)])
-            for entry in fdata[4:]:
-                self.assertEqual(entry['frequency'], 0,
-                                 'seats past the preset must be disabled')
+            self.assertEqual(got, [('R', 1, 5658)] * len(fdata), 'All-N1')
         finally:
             # restore the pre-test table
             for idx, entry in enumerate(before):
@@ -226,6 +243,19 @@ class UiBugsTest(unittest.TestCase):
         # run.html save button mid-race: socket.emit('save_laps')  (no payload)
         self.client.emit('save_laps')
         self._wait_status(0, timeout=15)
+
+    def test_discard_during_a_race_returns_to_ready(self):
+        self._ensure_ready()
+        self.client.drain()
+        self.client.emit('stage_race')
+        self.client.wait_for('stage_ready', timeout=10)
+        self._wait_status(1, timeout=25)
+
+        self.client.drain()
+        self.client.emit('discard_laps')
+        # Python stops the race first: stop_timer, then READY
+        self.client.wait_for('stop_timer', timeout=5)
+        self._wait_status(0, timeout=10)
 
     def test_stop_during_staging_cancels_the_start(self):
         self._ensure_ready()
