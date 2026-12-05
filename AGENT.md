@@ -441,6 +441,46 @@ Without the bridge: no plugins, no problem. The server is pure Rust.
 - [ ] `emit_plugin_event` should be called at more lifecycle points
        (heat_set, frequency_set, option_set, pilot_done, etc.)
 
+## Frontend event shapes (learned from the Windows field report)
+
+- A page that emits an event with **no payload** (`socket.emit('add_profile')`,
+  `add_race_class`, `delete_profile`, `stage_race`, `save_laps`) sends no
+  arguments. A handler declared with `Data<Value>` is silently skipped by
+  socketioxide; use `TryData<Value>` (unwrap-or-Null) or no data extractor.
+  Protocol tests that sent a JSON body never caught this - test the page's
+  exact emit shape.
+- `stage_ready` must carry `pi_starts_at_s`, `pi_staging_at_s`,
+  `race_time_sec`, `unlimited_time` and `hide_stage_timer`. The run page
+  multiplies the first two by 1000; missing fields render NaN:NaN and the
+  clock never starts even though the race runs in the server.
+- Python's `save()` stops a RACING race before saving, `stop()` during
+  STAGING returns to READY, and `stage()` from DONE-with-no-laps clears
+  first. Mirror all three or the save/start buttons dead-end.
+- Frequency presets are literal tables (`RB-4`, `RB-8`, `IMD5C`, default
+  `IMD6C`); `All-N1` copies seat 1. Write them to the profile *and* the
+  hardware.
+- `USER.voiceCallouts` is stored as a JSON *string* (Python `json.dumps`).
+  Accept both string and array on read. `load_data ['callouts']` must answer
+  and `play_callout_text` must broadcast `phonetic_text`.
+- Regression coverage: `src/tests/protocol/test_protocol_ui_bugs.py` (run
+  with `RH_TEST_URL` against a live server).
+
+## Windows serial behaviour
+
+- Windows has no `/dev/serial/by-id`; identity comes from the USB descriptor
+  (VID/PID/serial). Without it every USB serial port looks new on every scan,
+  so the C5VTX rig was probed forever.
+- A replug can move a board to a new COM number. Rebind the seats to the port
+  that now carries the same device identity; never add eight more seats.
+- Reopening a port is per-port with exponential backoff (3s -> 30s) and only
+  after `READ_REVISION_CODE` answers. Reopening once per seat in a burst kept
+  a booting C5 in a reset loop (88 opens in four minutes on the bench).
+- Always rewrite the profile frequency on adoption: a freshly booted board
+  sits on its firmware defaults even when the in-memory value matches, so the
+  seat looks active but hears nothing.
+- `restart_server` re-execs on Unix and spawns a delayed replacement on
+  Windows (`RH_RESTART_DELAY_MS`); a bare exit only works under systemd.
+
 ## Deployed environment (THIS deployment — not universal)
 
 > These are the specifics of one production deployment. Other
@@ -459,7 +499,7 @@ Without the bridge: no plugins, no problem. The server is pure Rust.
 
 - Read this file first
 - Run `cargo test --release --manifest-path rust/server/Cargo.toml` to
-  verify the baseline (62 unit + 26 protocol = 88 tests, all green)
+  verify the baseline (107 unit tests plus the integration suites, all green)
 - The Python code in `src/server/` is the SPECIFICATION. When porting
   an upstream change: read the Python diff, understand the behavioral
   change, find the corresponding Rust module, apply the change, test.

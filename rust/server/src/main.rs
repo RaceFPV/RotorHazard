@@ -34,6 +34,7 @@ mod serial;
 mod payloads;
 mod phase3;
 mod results;
+mod restart;
 mod race;
 mod sensor;
 mod socket;
@@ -48,6 +49,16 @@ use std::sync::{Arc, Mutex};
 
 #[tokio::main]
 async fn main() {
+    // A self-restart on Windows spawns the replacement while this process is
+    // still holding the HTTP port.  The child waits here until the old process
+    // has exited, then binds cleanly.
+    if let Ok(value) = std::env::var("RH_RESTART_DELAY_MS") {
+        if let Ok(ms) = value.parse::<u64>() {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        std::env::remove_var("RH_RESTART_DELAY_MS");
+    }
+
     // Console keeps the RUST_LOG filter; the log file has its own level
     // (FILELOG_LEVEL) and the Server Log page tails it, so the two are
     // independent exactly as in Python's later_stage_setup.

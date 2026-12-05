@@ -390,5 +390,18 @@ pub fn languages() -> Value {
 pub fn persisted_callouts(data_dir: &str) -> Option<Value> {
     let text = std::fs::read_to_string(format!("{}/config.json", data_dir)).ok()?;
     let cfg: Value = serde_json::from_str(&text).ok()?;
-    cfg.get("USER")?.get("voiceCallouts").cloned()
+    let value = cfg.get("USER")?.get("voiceCallouts")?.clone();
+    match value {
+        // Python's Config writes json.dumps(list): parse the string form so a
+        // data dir migrated from the reference server still loads.
+        Value::String(raw) => {
+            if raw.trim().is_empty() {
+                None
+            } else {
+                serde_json::from_str(&raw).ok()
+            }
+        }
+        Value::Null => None,
+        other => Some(other),
+    }
 }

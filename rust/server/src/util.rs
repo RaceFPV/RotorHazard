@@ -42,13 +42,6 @@ pub fn band_channel_for(frequency: u16) -> Option<(&'static str, u8)> {
 
 
 /// Frequency presets, matching set_frequency_preset supported values.
-pub fn preset_frequencies(preset: &str) -> Vec<(&'static str, u8, u16)> {
-    match preset {
-        "RB" => BAND_CHANNEL_FREQUENCIES[..8].to_vec(), // R1-R8, plus B handled below
-        _ => BAND_CHANNEL_FREQUENCIES[..8].to_vec(),
-    }
-}
-
 /// Random full-saturation color, matching RHUtils.hslToHex(random_hue, 100, 50).
 pub fn random_hue_hex() -> String {
     let hue = (std::time::SystemTime::now()

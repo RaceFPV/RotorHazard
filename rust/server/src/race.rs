@@ -34,7 +34,16 @@ fn emit_race_status(state: &SharedState) {
 pub fn stage_race(state: &SharedState) {
     // read format params first (DB lock only), then lock race
     let format_id = {
-        let race = state.race.lock().unwrap();
+        let mut race = state.race.lock().unwrap();
+        // Python RHRace.stage(): a DONE race with no laps is cleared to READY
+        // and restarted directly. Refusing there left the operator unable to
+        // start a new race after stopping a practice run.
+        if race.race_status == RACE_STATUS_DONE
+            && race.node_laps.iter().all(|laps| laps.is_empty())
+        {
+            race.clear_laps();
+            race.race_status = RACE_STATUS_READY;
+        }
         if race.race_status != RACE_STATUS_READY {
             // Python's on_stage_race re-emits race_status when race.stage()
             // refuses, so the page resyncs instead of sitting in a dead state
@@ -67,32 +76,68 @@ pub fn stage_race(state: &SharedState) {
             lo
         }
     });
-    {
+    let (stage_time, start_time) = {
         let mut race = state.race.lock().unwrap();
         if race.race_status != RACE_STATUS_READY {
             return;
         }
+        // Python clears the previous race before it enters STAGING
+        race.clear_laps();
         race.race_status = RACE_STATUS_STAGING;
         // Python: stage_time_monotonic = monotonic() + stage_signal_leadtime,
         // start_time_monotonic = that + the staging delay. The pages anchor
         // their timer to these; sending 0 made the clock run from monotonic
         // zero and print an absurd elapsed time.
-        race.stage_time_monotonic = monotonic() + tones as f64;
+        let now = monotonic();
+        race.stage_time_monotonic = now + tones as f64;
         race.start_time_monotonic = race.stage_time_monotonic + delay_ms as f64 / 1000.0;
-    }
+        (race.stage_time_monotonic, race.start_time_monotonic)
+    };
+
+    let (unlimited_time, race_time_sec) = db::with_db(state, |conn| {
+        conn.query_row(
+            "SELECT race_mode, race_time_sec FROM race_format WHERE id = ?1",
+            [format_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .unwrap_or((0, 120))
+    });
+    let heat_id = state.race.lock().unwrap().current_heat;
 
     emit_race_status(state);
     // Python: emit_race_stage -> stage_ready with the staging timing the page
-    // needs to play the start tones
+    // needs to play the start tones. The page computes pi_*_at_s * 1000; a
+    // missing field became NaN and froze the race clock at NaN:NaN.
     broadcast(
         state,
         "stage_ready",
         json!({
-            "start_delay_min": delay_ms,
-            "start_delay_max": delay_ms,
+            "hide_stage_timer": delay_ms > 0,
+            "pi_staging_at_s": stage_time,
+            "server_staging_epoch_ms": epoch_millis_at(stage_time),
             "staging_tones": tones,
+            "pi_starts_at_s": start_time,
+            "server_start_epoch_ms": epoch_millis_at(start_time),
+            "unlimited_time": unlimited_time,
+            "race_time_sec": race_time_sec,
+            "color": "#ff8000",
+            "heat_id": heat_id,
+            "race_node_colors": payloads::seat_colors(state),
             "staging_fixed_tones": tones,
         }),
+    );
+    // Python blanks the run page's lap list and leaderboard when staging starts
+    {
+        let payload = db::with_db(state, |conn| {
+            let race = state.race.lock().unwrap();
+            payloads::build_current_laps(conn, &race)
+        });
+        broadcast(state, "current_laps", payload);
+    }
+    broadcast(
+        state,
+        "leaderboard",
+        crate::socket::build_current_leaderboard_for(state),
     );
     state.actions_engine.do_actions(state, "raceStage", &json!({}));
     crate::socket::emit_plugin_event(state, "raceStage", &json!({}));
@@ -437,30 +482,72 @@ fn leader_seat(race: &crate::state::RaceState) -> Option<usize> {
 
 /// Stops the race (registers no more laps) and moves to DONE.
 pub fn stop_race(state: &SharedState) {
-    {
+    // Python do_stop_race_actions: stopping during staging cancels the start
+    // and returns to READY; only a running race goes to DONE. Leaving STAGING
+    // in place let the pending start task fire after the operator stopped it.
+    enum StopKind { Racing, Staging, Idle }
+    let kind = {
         let mut race = state.race.lock().unwrap();
-        if race.race_status == RACE_STATUS_RACING {
-            race.end_time_monotonic = monotonic();
-            race.race_status = RACE_STATUS_DONE;
+        match race.race_status {
+            RACE_STATUS_RACING => {
+                race.end_time_monotonic = monotonic();
+                race.race_status = RACE_STATUS_DONE;
+                StopKind::Racing
+            }
+            RACE_STATUS_STAGING => {
+                race.race_status = RACE_STATUS_READY;
+                race.clear_laps();
+                StopKind::Staging
+            }
+            _ => StopKind::Idle,
         }
+    };
+    if matches!(kind, StopKind::Idle) {
+        return;
     }
     emit_race_status(state);
     // Python: emit_race_stop -> stop_timer (the page stops its timer display)
     broadcast(state, "stop_timer", serde_json::Value::Null);
-    state.led_manager.trigger("raceStop", &json!({}));
-    state.led_manager.trigger_idle(RACE_STATUS_DONE);
-    state.vrx_manager.do_race_stop(&json!({}));
-    state.actions_engine.do_actions(state, "raceStop", &json!({}));
-    crate::socket::emit_plugin_event(state, "raceStop", &json!({}));
-    if let Some(cluster) = state.cluster.get() {
-        cluster.do_cluster_race_stop();
-        cluster.emit("stop_race", json!({}));
-        cluster.emit_event_trigger("raceStop", &json!({}));
+    match kind {
+        StopKind::Racing => {
+            state.led_manager.trigger("raceStop", &json!({}));
+            state.led_manager.trigger_idle(RACE_STATUS_DONE);
+            state.vrx_manager.do_race_stop(&json!({}));
+            state.actions_engine.do_actions(state, "raceStop", &json!({}));
+            crate::socket::emit_plugin_event(state, "raceStop", &json!({}));
+            if let Some(cluster) = state.cluster.get() {
+                cluster.do_cluster_race_stop();
+                cluster.emit("stop_race", json!({}));
+                cluster.emit_event_trigger("raceStop", &json!({}));
+            }
+        }
+        StopKind::Staging => {
+            // Python triggers LAPS_CLEAR and RACE_ABORT when staging is stopped
+            state.led_manager.trigger("lapsClear", &json!({}));
+            state.led_manager.trigger_idle(RACE_STATUS_READY);
+            state.vrx_manager.do_laps_clear(&json!({}));
+            state.actions_engine.do_actions(state, "lapsClear", &json!({}));
+            crate::socket::emit_plugin_event(state, "lapsClear", &json!({}));
+            if let Some(cluster) = state.cluster.get() {
+                cluster.emit("stop_race", json!({}));
+            }
+        }
+        StopKind::Idle => {}
     }
 }
 
 /// Saves the current race to the database and returns to READY.
 pub fn save_laps(state: &SharedState) -> bool {
+    // Python RHRace.save(): a running race is stopped with doSave=True before
+    // the save happens, so the Save button works mid-race. Refusing unless
+    // DONE made both Save and Clear look dead until the operator stopped.
+    let status = state.race.lock().unwrap().race_status;
+    if status == RACE_STATUS_RACING {
+        stop_race(state);
+    } else if status == RACE_STATUS_STAGING {
+        stop_race(state); // cancels back to READY; there is nothing to save
+        return false;
+    }
     // snapshot race data first, then release the race lock before DB work
     let snapshot = {
         let race = state.race.lock().unwrap();
@@ -721,6 +808,13 @@ pub fn save_laps(state: &SharedState) -> bool {
 
 /// Discards the current unsaved race and returns to READY.
 pub fn discard_laps(state: &SharedState) {
+    // Python RHRace.discard_laps stops a running/staging race first, which
+    // fires the stop events and stops the page clock; clearing alone left the
+    // race controls in an odd state.
+    let status = state.race.lock().unwrap().race_status;
+    if status == RACE_STATUS_RACING || status == RACE_STATUS_STAGING {
+        stop_race(state);
+    }
     {
         let mut race = state.race.lock().unwrap();
         race.clear_laps();
@@ -732,6 +826,11 @@ pub fn discard_laps(state: &SharedState) {
     state.vrx_manager.do_laps_clear(&json!({}));
     state.actions_engine.do_actions(state, "lapsClear", &json!({}));
     crate::socket::emit_plugin_event(state, "lapsClear", &json!({}));
+}
+
+/// Epoch milliseconds corresponding to a monotonic instant.
+fn epoch_millis_at(mono: f64) -> f64 {
+    epoch_millis_now() + (mono - monotonic()) * 1000.0
 }
 
 /// Current epoch time in milliseconds.

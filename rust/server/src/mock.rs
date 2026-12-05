@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn simulated_read_generates_history_and_lap_advances() {
-        let mut sim = SimulatedState {
+        let _sim = SimulatedState {
             pass_peak_only: false,
             history_flag: true,
             state: std::collections::HashMap::new(),

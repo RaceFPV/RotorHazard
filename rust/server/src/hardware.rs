@@ -17,9 +17,19 @@ use tracing::info;
 pub struct HardwareInterface {
     pub nodes: Vec<Arc<SerialNode>>,
     pub port_names: Vec<String>,
-    /// by-id identity of each adopted port, remembered so a board that
-    /// re-enumerates under a new ttyACM name is not adopted a second time
+    /// device identity of each adopted port, remembered so a board that
+    /// re-enumerates under a new name is not adopted a second time
     pub usb_ids: Vec<Option<String>>,
+    /// USB serial devices that answered no node protocol; not probed again
+    /// (the C5VTX rig on COM4 otherwise looks new on every scan)
+    rejected_ids: std::collections::HashSet<String>,
+    /// monotonic time of the last reopen attempt, per port
+    port_reopen_at: std::collections::HashMap<String, f64>,
+    /// exponentially growing reopen delay per port, cleared when it answers
+    port_reopen_backoff: std::collections::HashMap<String, f64>,
+    /// a port was reopened; wait for READ_REVISION_CODE before restoring
+    /// frequency/levels (Python's _check_restore_node_settings)
+    restore_pending: Vec<bool>,
     pub lap_stats_supported: Vec<bool>,
     pub last_rssi: Vec<i64>,
     pub last_crossing: Vec<bool>,
@@ -40,15 +50,53 @@ pub struct HardwareInterface {
 /// consecutive failed update passes before attempting a port reopen
 const REOPEN_AFTER_FAILS: u32 = 10;
 
-/// Identity of the physical USB device behind a serial port: the name of its
-/// `/dev/serial/by-id` link, which carries the MAC. Two port names that resolve
-/// to the same link are the same board. None when it cannot be determined
-/// (Windows, a bare UART, or a device that has already gone).
+/// Identity of the physical USB device behind a serial port.  On Windows the
+/// USB descriptor (VID/PID/serial) is the only stable identity: COM names
+/// change across a replug, and there is no /dev/serial/by-id.  Without this
+/// every scan treated every free USB serial port as a new node and probed it
+/// forever (including the C5VTX rig on COM4).
 fn usb_identity(port: &str) -> Option<String> {
+    if cfg!(windows) {
+        let wanted = port
+            .trim_start_matches("\\\\.\\")
+            .trim_start_matches("/dev/");
+        let ports = serialport::available_ports().ok()?;
+        for info in ports {
+            if !info.port_name.eq_ignore_ascii_case(wanted) {
+                continue;
+            }
+            if let serialport::SerialPortType::UsbPort(usb) = info.port_type {
+                let serial = usb.serial_number.unwrap_or_default();
+                return Some(format!("usb:{:04x}:{:04x}:{}", usb.vid, usb.pid, serial));
+            }
+            return None;
+        }
+        return None;
+    }
     let target = std::fs::canonicalize(port).ok()?;
     for entry in std::fs::read_dir("/dev/serial/by-id").ok()?.flatten() {
         if std::fs::canonicalize(entry.path()).ok().as_deref() == Some(target.as_path()) {
             return Some(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+/// The current port name for a known device identity, if it is attached.
+/// Used when a replug moved the board from COM20 to another COM number.
+fn port_for_identity(id: &str) -> Option<String> {
+    if cfg!(windows) {
+        let ports = serialport::available_ports().ok()?;
+        for info in ports {
+            if usb_identity(&info.port_name).as_deref() == Some(id) {
+                return Some(info.port_name);
+            }
+        }
+        return None;
+    }
+    for entry in std::fs::read_dir("/dev/serial/by-id").ok()?.flatten() {
+        if entry.file_name().to_string_lossy() == id {
+            return Some(entry.path().to_string_lossy().into_owned());
         }
     }
     None
@@ -86,6 +134,10 @@ impl HardwareInterface {
             nodes: Vec::new(),
             port_names: port_names.to_vec(),
             usb_ids: Vec::new(),
+            rejected_ids: std::collections::HashSet::new(),
+            port_reopen_at: std::collections::HashMap::new(),
+            port_reopen_backoff: std::collections::HashMap::new(),
+            restore_pending: Vec::new(),
             lap_stats_supported: Vec::new(),
             last_rssi: Vec::new(),
             last_crossing: Vec::new(),
@@ -131,6 +183,7 @@ impl HardwareInterface {
         self.cur_exit_at = self.nodes.iter().map(|nd| nd.exit_at_level).collect();
         self.read_fail_streak = vec![0; n];
         self.lap_check_pending = vec![false; n];
+        self.restore_pending = vec![false; n];
         self.usb_ids = self.nodes.iter().map(|nd| usb_identity(&nd.port)).collect();
     }
 
@@ -198,6 +251,27 @@ impl HardwareInterface {
                 break;
             }
             let node = self.nodes[idx].clone();
+
+            // A port was just reopened.  Do not write anything until the
+            // node answers a harmless revision read - writing to a board
+            // that is still booting is what kept the C5 in a reset loop.
+            if self.restore_pending.get(idx).copied().unwrap_or(false) {
+                if node.read_block(serial::READ_REVISION_CODE, 2).is_some() {
+                    if node.frequency > 0 {
+                        let _ = node.set_frequency(node.frequency);
+                    }
+                    let e = self.cur_enter_at.get(idx).copied().unwrap_or(90);
+                    let x = self.cur_exit_at.get(idx).copied().unwrap_or(80);
+                    let _ = node.write_enter_at_level(e as u16);
+                    let _ = node.write_exit_at_level(x as u16);
+                    self.restore_pending[idx] = false;
+                    self.port_reopen_backoff.remove(&node.port);
+                    tracing::info!(
+                        "Node {} answered after reopen; frequency and levels restored",
+                        idx + 1
+                    );
+                }
+            }
 
             if self.lap_stats_supported[idx] {
                 // Full LAP_STATS node (STM32 etc.) — crossing detection
@@ -286,6 +360,9 @@ impl HardwareInterface {
         // reset grows the seat count by eight (8 -> 16 -> 24).
         let mut known_ids: std::collections::HashSet<String> =
             self.usb_ids.iter().flatten().cloned().collect();
+        // A device that already failed the node-protocol probe is not a node;
+        // do not keep resetting it on every five-second scan.
+        known_ids.extend(self.rejected_ids.iter().cloned());
         for p in exclude.iter() {
             if let Some(id) = usb_identity(p) {
                 known_ids.insert(id);
@@ -300,6 +377,18 @@ impl HardwareInterface {
         }
         tracing::info!("New serial port(s) detected: {:?}", port_paths);
         let found = serial::discover_nodes(&port_paths, None);
+        for p in &port_paths {
+            if !found.iter().any(|n| n.port == *p) {
+                if let Some(id) = usb_identity(p) {
+                    self.rejected_ids.insert(id.clone());
+                    tracing::info!(
+                        "Ignoring {}: no RotorHazard node answered (device {})",
+                        p,
+                        id
+                    );
+                }
+            }
+        }
         for node in found {
             let idx = self.nodes.len();
             tracing::info!("Hot-plugged serial node {} at {} (API {}, fw {})",
@@ -315,6 +404,7 @@ impl HardwareInterface {
             self.cur_exit_at.push(node.exit_at_level);
             self.read_fail_streak.push(0);
             self.lap_check_pending.push(false);
+            self.restore_pending.push(false);
             self.port_names.push(node.port.clone());
             self.usb_ids.push(usb_identity(&node.port));
             let arc = Arc::new(node);
@@ -326,14 +416,19 @@ impl HardwareInterface {
                     .map(|(_, _, f)| *f)
                     .unwrap_or(0)
             });
-            if dbf != 0 && dbf != arc.frequency as i64 {
-                if !arc.set_frequency(dbf as u16) {
-                    tracing::warn!(
-                        "Node {} failed register test applying its profile frequency; check RX SPI communications",
-                        idx + 1
-                    );
-                }
+            // Always write the profile frequency: a freshly booted board
+            // sits on its firmware's default channels, and the in-memory value
+            // may already match the profile while the hardware does not.
+            // (That mismatch is why disable + set-channel "fixed" a replug.)
+            if dbf != 0 && !arc.set_frequency(dbf as u16) {
+                tracing::warn!(
+                    "Node {} failed register test applying its profile frequency; check RX SPI communications",
+                    idx + 1
+                );
             }
+            let (enter, exit) = crate::autoadjust::node_levels(state, idx);
+            let _ = arc.write_enter_at_level(enter as u16);
+            let _ = arc.write_exit_at_level(exit as u16);
             self.nodes.push(arc);
         }
         if self.nodes.len() > self.lap_stats_supported.len() {
@@ -368,22 +463,91 @@ impl HardwareInterface {
         while self.lap_check_pending.len() < n { self.lap_check_pending.push(false); }
     }
 
-    /// Records a failed read pass and reopens the port + restores node
-    /// settings after a sustained failure (_check_restore_node_settings).
+    /// Records a failed read pass and reopens the port after a sustained
+    /// failure.  A reopen is attempted once per port per backoff window: the
+    /// old code reopened for every seat, i.e. eight opens back-to-back, which
+    /// kept a booting C5 in a reset loop (88 opens in four minutes on the
+    /// bench).  Settings are restored only after the node answers a revision
+    /// read (_check_restore_node_settings in Python).
     fn handle_read_failure(&mut self, idx: usize, node: &SerialNode) {
+        if idx >= self.read_fail_streak.len() {
+            return;
+        }
         self.read_fail_streak[idx] += 1;
-        if self.read_fail_streak[idx] >= REOPEN_AFTER_FAILS {
-            self.read_fail_streak[idx] = 0;
-            info!("Node {} read failures; attempting port reopen at {}", idx + 1, node.port);
-            if node.reopen() {
-                self.lap_check_pending[idx] = true;
-                // restore settings the node lost across its reset
-                if node.set_frequency(node.frequency) {
-                    node.write_enter_at_level(node.enter_at_level as u16);
-                    node.write_exit_at_level(node.exit_at_level as u16);
-                    info!("Node {} port reopened; frequency and levels restored", idx + 1);
+        if self.read_fail_streak[idx] < REOPEN_AFTER_FAILS {
+            return;
+        }
+        let now = monotonic();
+        let last = self.port_reopen_at.get(&node.port).copied().unwrap_or(0.0);
+        let backoff = self
+            .port_reopen_backoff
+            .get(&node.port)
+            .copied()
+            .unwrap_or(3.0);
+        if now - last < backoff {
+            return;
+        }
+        self.port_reopen_at.insert(node.port.clone(), now);
+        self.port_reopen_backoff
+            .insert(node.port.clone(), (backoff * 2.0).min(30.0));
+        // one reopen per port per window, not one per seat
+        for (i, other) in self.nodes.iter().enumerate() {
+            if other.port == node.port {
+                self.read_fail_streak[i] = 0;
+            }
+        }
+        info!(
+            "Node {} read failures; attempting port reopen at {}",
+            idx + 1,
+            node.port
+        );
+        // A replug can move the board to a different COM number.  Rebind the
+        // seats to the port that now carries the same USB device identity.
+        if let Some(id) = self.usb_ids.get(idx).cloned().flatten() {
+            if let Some(new_port) = port_for_identity(&id) {
+                if new_port != node.port {
+                    info!("Device {} reappeared at {}; rebinding seats", id, new_port);
+                    self.rebind_port(&node.port, &new_port);
                 }
             }
+        }
+        let current = self
+            .nodes
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| std::sync::Arc::new(node.clone()));
+        if current.reopen() {
+            self.lap_check_pending[idx] = true;
+            self.restore_pending[idx] = true;
+            info!(
+                "Node {} port reopened at {}; waiting for it to answer before restoring settings",
+                idx + 1,
+                current.port
+            );
+        }
+    }
+
+    /// Points every seat on `old_port` at `new_port` (a replug changed the
+    /// COM name).  The seats share one serial handle, so one reopen covers
+    /// the whole board.
+    fn rebind_port(&mut self, old_port: &str, new_port: &str) {
+        for slot in self.nodes.iter_mut() {
+            if slot.port == old_port {
+                let mut copy = SerialNode::clone(slot);
+                copy.port = new_port.to_string();
+                *slot = std::sync::Arc::new(copy);
+            }
+        }
+        for name in self.port_names.iter_mut() {
+            if name == old_port {
+                *name = new_port.to_string();
+            }
+        }
+        if let Some(last) = self.port_reopen_at.remove(old_port) {
+            self.port_reopen_at.insert(new_port.to_string(), last);
+        }
+        if let Some(backoff) = self.port_reopen_backoff.remove(old_port) {
+            self.port_reopen_backoff.insert(new_port.to_string(), backoff);
         }
     }
 

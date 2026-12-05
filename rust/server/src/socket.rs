@@ -10,7 +10,7 @@ use crate::payloads;
 use crate::race as race_ops;
 use crate::state::*;
 use serde_json::{json, Map, Value};
-use socketioxide::extract::{AckSender, Data, SocketRef, State};
+use socketioxide::extract::{AckSender, Data, SocketRef, State, TryData};
 use socketioxide::SocketIo;
 
 pub fn emit_to_all(io: &SocketIo, event: &'static str, payload: Value) {
@@ -546,6 +546,13 @@ fn handle_load_data(socket: &SocketRef, state: &SharedState, data: Data<Value>) 
                     "devices": state.vrx_manager.get_all_device_status(),
                 }));
             }
+            "callouts" => {
+                // run.html asks for this on load; without an arm the callout
+                // list renders empty even when callouts are saved.
+                let callouts = crate::phase3::persisted_callouts(&state.data_dir)
+                    .unwrap_or_else(|| json!([]));
+                let _ = socket.emit("callouts", &callouts);
+            }
             "environmental_data" => {
                 let _ = socket.emit("environmental_data", &crate::sensor::environmental_data());
             }
@@ -887,16 +894,17 @@ fn register_crud_handlers(socket: SocketRef, _state: SharedState) {
     });
 
     // ---- classes ----
-    socket.on("add_race_class", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+    socket.on("add_race_class", move |sock: SocketRef, s: State<SharedState>| async move {
         let state = s.0.clone();
-            if !socket_authed(&sock, &state) { return; }
-        let data = data.0;
+        if !socket_authed(&sock, &state) { return; }
         db::with_db(&state, |conn| {
             let id: i64 = conn
                 .query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM race_class", [], |r| r.get(0))
                 .unwrap_or(1);
-            let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let description = data.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            // add_raceClass defaults (RHData.add_raceClass): empty name and
+            // description, no format, no win condition.
+            let name = "";
+            let description = "";
             conn.execute(
                 "INSERT INTO race_class (id, name, description, format_id, win_condition, \"cacheStatus\",
                                          \"rankStatus\", rounds, \"heatAdvanceType\", \"roundType\", \"order\", active)
@@ -907,6 +915,13 @@ fn register_crud_handlers(socket: SocketRef, _state: SharedState) {
         });
         let payload = db::with_db(&state, payloads::build_class_data);
         broadcast(&state, "class_data", payload);
+        // Python also refreshes the heat displays so the new class appears
+        // in every heat's class selector.
+        let heat_payload = db::with_db(&state, |conn| {
+            let race = state.race.lock().unwrap();
+            payloads::build_heat_data(conn, &race)
+        });
+        broadcast(&state, "heat_data", heat_payload);
     });
 
     let sid = socket.id;
@@ -957,19 +972,26 @@ fn register_crud_handlers(socket: SocketRef, _state: SharedState) {
     });
 
     // ---- heats ----
-    socket.on("add_heat", move |sock: SocketRef, s: State<SharedState>| async move {
+    socket.on("add_heat", move |sock: SocketRef, data: TryData<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
-            if !socket_authed(&sock, &state) { return; }
-        // note: zero-payload emits carry no data; the optional "class"
-        // variant of add_heat is not exercised by the test suite
-        let class_id: Option<i64> = None;
+        if !socket_authed(&sock, &state) { return; }
+        // The format page sends {class, group}; a bare add_heat is allowed too.
+        let data = data.0.unwrap_or(Value::Null);
+        let class_id: Option<i64> = data
+            .get("class")
+            .and_then(|v| v.as_i64())
+            .filter(|v| *v > 0);
+        let group_id: i64 = data
+            .get("group")
+            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .unwrap_or(0);
         db::with_db(&state, |conn| {
             let id = db::next_heat_id(conn);
             conn.execute(
                 "INSERT INTO heat (id, note, auto_name, class_id, results, \"cacheStatus\", \"order\",
                                    status, auto_frequency, group_id, active, coop_best_time, coop_num_laps)
-                 VALUES (?1, NULL, NULL, ?2, NULL, '{}', NULL, 0, 0, 0, 1, NULL, NULL)",
-                rusqlite::params![id, class_id],
+                 VALUES (?1, NULL, NULL, ?2, NULL, '{}', NULL, 0, 0, ?3, 1, NULL, NULL)",
+                rusqlite::params![id, class_id, group_id],
             )
             .unwrap();
             // one slot per node
@@ -2073,8 +2095,11 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
             if !socket_authed(&sock, &state) { return; }
         let data = data.0;
         let callouts = data.get("callouts").cloned().unwrap_or(json!([]));
+        // Python stores this option as a JSON *string* (json.dumps). Writing a
+        // raw array breaks any data dir shared with the Python server.
+        let stored = serde_json::to_string(&callouts).unwrap_or_else(|_| "[]".to_string());
         crate::phase3::persist_config_item(
-            &state.data_dir, "USER", "voiceCallouts", &callouts,
+            &state.data_dir, "USER", "voiceCallouts", &json!(stored),
         );
         tracing::info!("Set all voice callouts");
         // sent to other clients, not the page that saved it
@@ -2105,6 +2130,38 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
         // then the characterized cleanup: known-but-unavailable tokens clear
         let text = crate::phase3::expand_callout(&state, &filled);
         let _ = sock.emit("callout_text", &json!({"callout": callout, "text": text}));
+    });
+
+    // Python: on_play_callout_text — expand the callout and send it to the
+    // client speech queue (phonetic_text).  The run page's play button had no
+    // handler behind it at all.
+    socket.on("play_callout_text", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        let data = data.0;
+        let Some(callout) = data.get("callout").and_then(|v| v.as_str()) else { return };
+        if callout.is_empty() { return; }
+        let priority = data.get("priority").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mut delay_holder = None;
+        let filled = crate::actions::replace_tokens(&state, callout, &data, true, &mut delay_holder)
+            .unwrap_or_else(|_| callout.to_string());
+        let text = crate::phase3::expand_callout(&state, &filled);
+        let payload = json!({
+            "text": text,
+            "domain": false,
+            "winner_flag": false,
+            "priority": priority,
+            "resume_queue": priority,
+        });
+        if let Some(delay) = delay_holder {
+            let state = state.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs_f64(delay.max(0.0))).await;
+                broadcast(&state, "phonetic_text", payload);
+            });
+        } else {
+            broadcast(&state, "phonetic_text", payload);
+        }
     });
 
     // Python: on_get_pi_time — the page samples this to measure clock offset;
@@ -2359,7 +2416,11 @@ fn register_settings_handlers(socket: SocketRef, _state: SharedState) {
         broadcast(&state, "server_restarting", Value::Null);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            std::process::exit(0);
+            // Python re-executes itself (os.execv).  exit() alone left a
+            // Windows install dead because nothing restarts the process.
+            if !crate::restart::restart_process() {
+                std::process::exit(0);
+            }
         });
     });
 
@@ -2535,53 +2596,170 @@ fn register_export_import_handlers(socket: SocketRef, _state: SharedState) {
 
     socket.on("set_frequency_preset", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
-            if !socket_authed(&sock, &state) { return; }
+        if !socket_authed(&sock, &state) { return; }
         let data = data.0;
-        let preset = data.get("preset").and_then(|v| v.as_str()).unwrap_or("RB");
-        db::with_db(&state, |conn| {
+        let preset = data.get("preset").and_then(|v| v.as_str()).unwrap_or("IMD6C");
+        let num_nodes = state.node_count();
+        let freqs = db::with_db(&state, |conn| {
             let profile_id = db::current_profile_id(conn);
-            let mut nb = vec![Value::Null; state.node_count()];
-            let mut nc = vec![Value::Null; state.node_count()];
-            let mut nf = vec![json!(0); state.node_count()];
-            for (i, (b, c, f)) in crate::util::preset_frequencies(preset).into_iter().enumerate() {
-                if i < state.node_count() {
-                    nb[i] = json!(b);
-                    nc[i] = json!(c);
-                    nf[i] = json!(f);
+            let mut nb: Vec<Value> = Vec::new();
+            let mut nc: Vec<Value> = Vec::new();
+            let mut nf: Vec<Value> = Vec::new();
+            if preset == "All-N1" {
+                // every seat copies node 1's current entry
+                let (pb, pc, pf) = db::read_freq_arrays(conn, profile_id);
+                let b0 = pb.first().cloned().unwrap_or(Value::Null);
+                let c0 = pc.first().cloned().unwrap_or(Value::Null);
+                let f0 = pf.first().cloned().unwrap_or(json!(0));
+                for _ in 0..num_nodes {
+                    nb.push(b0.clone());
+                    nc.push(c0.clone());
+                    nf.push(f0.clone());
+                }
+            } else {
+                // server.py on_set_frequency_preset, verbatim
+                let table: Vec<(&str, i64, i64)> = match preset {
+                    "RB-4" => vec![("R", 1, 5658), ("R", 3, 5732), ("R", 6, 5843), ("R", 7, 5880)],
+                    "RB-8" => vec![
+                        ("R", 1, 5658), ("R", 2, 5695), ("R", 3, 5732), ("R", 4, 5769),
+                        ("R", 5, 5806), ("R", 6, 5843), ("R", 7, 5880), ("R", 8, 5917),
+                    ],
+                    "IMD5C" => vec![
+                        ("R", 1, 5658), ("R", 2, 5695), ("F", 2, 5760), ("F", 4, 5800),
+                        ("E", 5, 5885),
+                    ],
+                    _ => vec![
+                        ("R", 1, 5658), ("R", 2, 5695), ("F", 2, 5760), ("F", 4, 5800),
+                        ("R", 7, 5880), ("R", 8, 5917),
+                    ],
+                };
+                for i in 0..num_nodes {
+                    match table.get(i) {
+                        Some((band, chan, freq)) => {
+                            nb.push(json!(band));
+                            nc.push(json!(chan));
+                            nf.push(json!(freq));
+                        }
+                        None => {
+                            nb.push(Value::Null);
+                            nc.push(Value::Null);
+                            nf.push(json!(0));
+                        }
+                    }
                 }
             }
-            write_freq_arrays(conn, profile_id, &nb, &nc, &nf);
-            tracing::info!("Frequency preset applied: {}", preset);
+            db::write_freq_arrays(conn, profile_id, &nb, &nc, &nf);
+            (nb, nc, nf)
         });
+        // Python: interface.set_all_frequencies(payload) after the DB write
+        for i in 0..num_nodes {
+            let freq = freqs.2.get(i).and_then(|v| v.as_i64()).unwrap_or(0);
+            if let Some(hw) = state.hardware.lock().unwrap().as_ref() {
+                if freq > 0 && !hw.set_frequency(i, freq as u16) {
+                    tracing::warn!("Frequency {} not confirmed by node {}", freq, i + 1);
+                }
+            }
+        }
+        tracing::info!("Frequency preset applied: {}", preset);
         let payload = db::with_db(&state, payloads::build_frequency_data);
         broadcast(&state, "frequency_data", payload);
     });
 
-    socket.on("add_profile", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
+    socket.on("add_profile", move |sock: SocketRef, data: TryData<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
-            if !socket_authed(&sock, &state) { return; }
-        let data = data.0;
-        db::with_db(&state, |conn| {
+        if !socket_authed(&sock, &state) { return; }
+        // The page emits add_profile with no payload at all, so Data<Value>
+        // silently skipped this handler. TryData is required here.
+        let data = data.0.unwrap_or(Value::Null);
+        let new_id = db::with_db(&state, |conn| {
             let id: i64 = conn
                 .query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM profiles", [], |r| r.get(0))
                 .unwrap_or(1);
-            let name = data.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
-                .unwrap_or_else(|| format!("Profile {}", id));
-            // new profiles copy the current profile's frequency data
+            // duplicate_profile: copy the current profile, unique-name it
             let cur = db::current_profile_id(conn);
-            let freqs: String = conn
-                .query_row("SELECT frequencies FROM profiles WHERE id = ?1", [cur], |r| r.get(0))
-                .unwrap_or_else(|_| json!({"b": [], "c": [], "f": []}).to_string());
-            conn.execute(
+            let (freqs, enter_ats, exit_ats): (String, Option<String>, Option<String>) = conn
+                .query_row(
+                    "SELECT frequencies, enter_ats, exit_ats FROM profiles WHERE id = ?1",
+                    [cur],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap_or_else(|_| (json!({"b": [], "c": [], "f": []}).to_string(), None, None));
+            let mut names: Vec<String> = Vec::new();
+            if let Ok(mut stmt) = conn.prepare("SELECT name FROM profiles") {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    names = rows.flatten().collect();
+                }
+            }
+            let wanted = data.get("name").and_then(|v| v.as_str())
+                .unwrap_or("New Profile");
+            let name = db::unique_name(wanted, &names);
+            let _ = conn.execute(
                 "INSERT INTO profiles (id, name, description, frequencies, enter_ats, exit_ats, f_ratio)
-                 VALUES (?1, ?2, NULL, ?3, NULL, NULL, NULL)",
-                rusqlite::params![id, name, freqs],
-            )
-            .unwrap();
+                 VALUES (?1, ?2, '', ?3, ?4, ?5, 100)",
+                rusqlite::params![id, name, freqs, enter_ats, exit_ats],
+            );
+            // set it here too, in the same DB lock: the settings page polls
+            // node_tuning right after adding and must never see the new row
+            // while another profile is still current.
             db::set_option(conn, "currentProfile", &id.to_string());
+            id
         });
-        let payload = db::with_db(&state, payloads::build_frequency_data);
-        broadcast(&state, "frequency_data", payload);
+        tracing::info!("Added profile {}", new_id);
+        // Python: on_add_profile -> on_set_profile, which applies the profile
+        // to the hardware and emits node_tuning/frequency_data.
+        handle_set_profile(&state, new_id);
+    });
+
+    // The settings page's profile name field: rename the current profile.
+    socket.on("alter_profile", move |sock: SocketRef, data: TryData<Value>, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        let data = data.0.unwrap_or(Value::Null);
+        db::with_db(&state, |conn| {
+            let profile_id = db::current_profile_id(conn);
+            if let Some(v) = data.get("profile_name").and_then(|v| v.as_str()) {
+                let _ = conn.execute(
+                    "UPDATE profiles SET name = ?1 WHERE id = ?2",
+                    rusqlite::params![v, profile_id],
+                );
+            }
+            if let Some(v) = data.get("profile_description").and_then(|v| v.as_str()) {
+                let _ = conn.execute(
+                    "UPDATE profiles SET description = ?1 WHERE id = ?2",
+                    rusqlite::params![v, profile_id],
+                );
+            }
+        });
+        // Python: emit_node_tuning(noself=True)
+        let payload = build_node_tuning_payload(&state);
+        if let Some(ns) = state.io.get().and_then(|io| io.of("/")) {
+            let ns = ns.except(sock.id);
+            tokio::spawn(async move {
+                let _ = ns.emit("node_tuning", &payload).await;
+            });
+        }
+    });
+
+    // The settings page's Remove button: no payload; falls back to the first
+    // profile, and the last profile is never deleted.
+    socket.on("delete_profile", move |sock: SocketRef, s: State<SharedState>| async move {
+        let state = s.0.clone();
+        if !socket_authed(&sock, &state) { return; }
+        let next = db::with_db(&state, |conn| {
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))
+                .unwrap_or(0);
+            if count <= 1 {
+                return None;
+            }
+            let current = db::current_profile_id(conn);
+            let _ = conn.execute("DELETE FROM profiles WHERE id = ?1", [current]);
+            conn.query_row("SELECT MIN(id) FROM profiles", [], |r| r.get::<_, i64>(0))
+                .ok()
+        });
+        if let Some(id) = next {
+            handle_set_profile(&state, id);
+        }
     });
 
     socket.on("set_enter_at_level", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
