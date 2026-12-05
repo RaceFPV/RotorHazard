@@ -257,18 +257,37 @@ impl HardwareInterface {
             // that is still booting is what kept the C5 in a reset loop.
             if self.restore_pending.get(idx).copied().unwrap_or(false) {
                 if node.read_block(serial::READ_REVISION_CODE, 2).is_some() {
-                    if node.frequency > 0 {
-                        let _ = node.set_frequency(node.frequency);
+                    // The desired state comes from the current profile, not
+                    // node.frequency: after a reboot the board is back on its
+                    // firmware-seeded channels while node.frequency still
+                    // holds the value read at the previous boot. Restoring
+                    // the cached value left every seat but the first one
+                    // mistuned after a replug.
+                    let want = crate::db::with_db(state, |conn| {
+                        let pid = crate::db::current_profile_id(conn);
+                        crate::db::profile_frequencies(conn, pid)
+                            .get(idx)
+                            .map(|(_, _, f)| *f)
+                            .unwrap_or(0)
+                    });
+                    if want > 0 && !node.set_frequency(want as u16) {
+                        tracing::warn!(
+                            "Node {} failed to take its profile frequency {} after reopen",
+                            idx + 1,
+                            want
+                        );
                     }
-                    let e = self.cur_enter_at.get(idx).copied().unwrap_or(90);
-                    let x = self.cur_exit_at.get(idx).copied().unwrap_or(80);
+                    let (e, x) = crate::autoadjust::node_levels(state, idx);
+                    self.cur_enter_at[idx] = e;
+                    self.cur_exit_at[idx] = x;
                     let _ = node.write_enter_at_level(e as u16);
                     let _ = node.write_exit_at_level(x as u16);
                     self.restore_pending[idx] = false;
                     self.port_reopen_backoff.remove(&node.port);
                     tracing::info!(
-                        "Node {} answered after reopen; frequency and levels restored",
-                        idx + 1
+                        "Node {} answered after reopen; frequency {} and levels restored",
+                        idx + 1,
+                        want
                     );
                 }
             }
@@ -517,10 +536,18 @@ impl HardwareInterface {
             .cloned()
             .unwrap_or_else(|| std::sync::Arc::new(node.clone()));
         if current.reopen() {
-            self.lap_check_pending[idx] = true;
-            self.restore_pending[idx] = true;
+            // A reboot resets every seat on the board, not just the one whose
+            // read failed: mark them all so each restores its own profile
+            // frequency (Python's rh_reopen_count is shared the same way).
+            for (i, other) in self.nodes.iter().enumerate() {
+                if other.port == current.port {
+                    self.read_fail_streak[i] = 0;
+                    self.lap_check_pending[i] = true;
+                    self.restore_pending[i] = true;
+                }
+            }
             info!(
-                "Node {} port reopened at {}; waiting for it to answer before restoring settings",
+                "Node {} port reopened at {}; waiting for the board to answer before restoring settings",
                 idx + 1,
                 current.port
             );
