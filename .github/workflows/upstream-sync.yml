@@ -45,6 +45,11 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    # This job merges RotorHazard/RotorHazard into this fork's `rust` branch and
+    # opens a PR. Guard it to the fork so that if these workflow files ever
+    # travel upstream it no-ops, rather than merging the project into itself and
+    # opening PRs against a `rust` branch that does not exist there.
+    if: github.repository == 'RaceFPV/RotorHazard'
     steps:
       - name: Check out rust branch
         uses: actions/checkout@v4
