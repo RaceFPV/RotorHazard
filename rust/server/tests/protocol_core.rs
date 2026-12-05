@@ -1304,3 +1304,43 @@ fn test_authed_page_gating() {
 
     server.stop();
 }
+
+#[test]
+fn test_heat_generator_labels_are_spelled_correctly() {
+    with_server(|_server, client, _| {
+        let resp = client.emit_and_wait(
+            "load_data",
+            &json!({"load_types": ["heatgenerator_list"]}),
+            "heatgenerator_list",
+            T,
+        );
+        let generators = resp["generators"].as_array().expect("generators array");
+        assert!(!generators.is_empty(), "no generators listed");
+
+        // The "Maxiumum" misspelling in the total_pilots field label was fixed
+        // upstream; the label must now read "Maximum pilots in class".
+        for generator in generators {
+            let label = generator["label"].as_str().unwrap_or("");
+            if label == "Ranked fill" || label == "Balanced random fill" {
+                let total = generator["settings"]
+                    .as_array()
+                    .expect("settings array")
+                    .iter()
+                    .find(|s| s["name"].as_str() == Some("total_pilots"))
+                    .expect("total_pilots setting");
+                assert_eq!(
+                    total["label"].as_str(),
+                    Some("Maximum pilots in class"),
+                    "generator {} still has the old label: {}",
+                    label,
+                    total["label"]
+                );
+            }
+        }
+        assert!(
+            !resp.to_string().contains("Maxiumum"),
+            "the Maxiumum typo survives in the generator list: {}",
+            resp
+        );
+    });
+}
