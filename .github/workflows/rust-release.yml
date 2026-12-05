@@ -62,19 +62,32 @@ jobs:
   bundle-aarch64:
     name: Bundle (aarch64 / Raspberry Pi)
     needs: gate
-    runs-on: ubuntu-latest
+    # Native aarch64 when a self-hosted ARM64 runner is available; the original
+    # x86_64 cross-compile everywhere else. RH_ARM64_RUNNER holds the runner
+    # labels as a JSON array, e.g. ["self-hosted","linux","arm64","pi5"], and is
+    # unset upstream and on fresh forks, so those resolve to ubuntu-latest and
+    # take the cross-compile path below -- the same behaviour this job had
+    # before any of this. Nothing here fails on a runner without ARM hardware.
+    runs-on: ${{ fromJSON(vars.RH_ARM64_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Rust (native aarch64)
+        if: runner.arch == 'ARM64'
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Install Rust
+        if: runner.arch != 'ARM64'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-gnu
 
       - name: Install aarch64 compiler
+        if: runner.arch != 'ARM64'
         run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu pkg-config libudev-dev
 
       - name: Fetch arm64 libudev into a sysroot
+        if: runner.arch != 'ARM64'
         run: |
           # hermetic sysroot from ports.ubuntu.com -- no repo/multiarch changes
           source /etc/os-release
@@ -107,10 +120,16 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: ${{ runner.os }}-cargo-aarch64-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-aarch64-
+          # runner.arch keeps the aarch64 cache separate from the x86_64 one
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-aarch64-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-cargo-aarch64-
+
+      - name: Build aarch64 binary (native)
+        if: runner.arch == 'ARM64'
+        run: ./rust/build-release.sh
 
       - name: Build aarch64 binary
+        if: runner.arch != 'ARM64'
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           PKG_CONFIG_ALLOW_CROSS: '1'
@@ -126,7 +145,6 @@ jobs:
           name: rh-server-linux-aarch64
           path: dist/rh-server-linux-aarch64
           if-no-files-found: error
-
   bundle-windows:
     name: Bundle (Windows x64)
     needs: gate
