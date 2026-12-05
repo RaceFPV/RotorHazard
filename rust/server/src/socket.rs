@@ -2886,6 +2886,23 @@ fn register_export_import_handlers(socket: SocketRef, _state: SharedState) {
         let state = s.0.clone();
         let data = data.0;
         let evt_name = data.get("evt_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        // Events that initialize a timer's own subsystems are never forwarded
+        // from a primary (CLUSTER_UNFORWARDED_EVENTS in server.py): replaying
+        // them on a secondary would re-run plugin/subsystem initialization.
+        // The names mirror the Evt members in the reference server.
+        const CLUSTER_UNFORWARDED_EVENTS: &[&str] = &[
+            "actionsInitialize",
+            "classRankInitialize",
+            "dataExportInitialize",
+            "dataImportInitialize",
+            "heatGeneratorInitialize",
+            "ledInitialize",
+            "pointsInitialize",
+            "vrxInitialize",
+        ];
+        if CLUSTER_UNFORWARDED_EVENTS.contains(&evt_name.as_str()) {
+            return;
+        }
         let _evt_args: Value = data
             .get("evt_args")
             .and_then(|v| v.as_str())
