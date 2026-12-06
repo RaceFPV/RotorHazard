@@ -219,8 +219,19 @@ pub fn stage_race_external(state: &SharedState, args: &serde_json::Value) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as f64)
         .unwrap_or(0.0);
-    // delay until the primary's start instant arrives locally
-    let delay_ms = (target_epoch_ms - now_epoch_ms).max(0.0);
+    // RHRace.stage: if the assigned start has already passed by the time this
+    // timer is ready (e.g. a mirror with many nodes), the assignment is not
+    // used; the mirror starts as soon as it can and logs the divergence.
+    let delta_ms = target_epoch_ms - now_epoch_ms;
+    if delta_ms <= 0.0 {
+        tracing::warn!(
+            "Assigned race start not used, as it passed {:.0} ms ago (correction={} ms); using this timer's own staging",
+            -delta_ms,
+            correction_ms
+        );
+    }
+    // delay until the primary's start instant arrives locally (or 0 if passed)
+    let delay_ms = delta_ms.max(0.0);
 
     {
         let mut race = state.race.lock().unwrap();

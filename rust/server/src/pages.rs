@@ -103,6 +103,17 @@ pub fn init() -> Result<(), String> {
     );
 
     env.add_global("Debug", Value::from(false));
+    // settings.html gates the "Kill Server" button on `Debug or not is_raspberry_pi`
+    // (upstream: non-Pi hosts keep the control outside debug builds).
+    // minijinja raises on undefined variables, so the global must be supplied.
+    env.add_global(
+        "is_raspberry_pi",
+        Value::from(
+            std::fs::read_to_string("/proc/device-tree/model")
+                .map(|s| s.contains("Raspberry Pi"))
+                .unwrap_or(false),
+        ),
+    );
     env.add_global("restart_flag", Value::from(false));
 
     // band/channel frequency table for the layouts (pair list; order decides
