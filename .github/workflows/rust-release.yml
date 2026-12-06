@@ -14,8 +14,10 @@ on:
     tags: ['rh-server-rust-v*']
   workflow_dispatch:
 
+# Least privilege by default: the gate and the four bundle jobs run read-only.
+# Only `publish` writes, and it runs no build tooling.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: rust-release-${{ github.ref }}
@@ -130,7 +132,7 @@ jobs:
   bundle-windows:
     name: Bundle (Windows x64)
     needs: gate
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON(vars.WIN_RUNNER || '"windows-latest"') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -169,7 +171,7 @@ jobs:
   bundle-macos:
     name: Bundle (macOS arm64 / Apple Silicon)
     needs: gate
-    runs-on: macos-latest
+    runs-on: ${{ fromJSON(vars.MAC_RUNNER || '"macos-latest"') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -228,6 +230,8 @@ jobs:
     needs: [bundle, bundle-aarch64, bundle-windows, bundle-macos]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download bundles
         uses: actions/download-artifact@v4
