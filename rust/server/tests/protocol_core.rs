@@ -944,6 +944,52 @@ fn test_database_backup_and_list() {
     server.stop();
 }
 
+// The heat-generator registry is socket-visible: the format page renders the
+// settings verbatim, so a typo or a missing desc reaches the operator. Upstream
+// fixed the "Maxiumum" typo and documented the Ladder's qualifiers_per_heat.
+#[test]
+fn test_heatgenerator_list_labels_and_desc() {
+    with_server(|_server, client, _| {
+        let resp = client.emit_and_wait(
+            "load_data",
+            &json!({"load_types": ["heatgenerator_list"]}),
+            "heatgenerator_list",
+            T,
+        );
+        let gens = resp["generators"]
+            .as_array()
+            .expect("generators array");
+        for gen in gens {
+            if let Some(settings) = gen["settings"].as_array() {
+                for setting in settings {
+                    let label = setting["label"].as_str().unwrap_or("");
+                    assert!(
+                        !label.contains("Maxiumum"),
+                        "the 'Maxiumum' typo is still in a generator field label: {:?}",
+                        label
+                    );
+                }
+            }
+        }
+        let ladder = gens
+            .iter()
+            .find(|g| g["label"].as_str() == Some("Ladder"))
+            .expect("Ladder generator present");
+        let field = ladder["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"].as_str() == Some("qualifiers_per_heat"))
+            .expect("Ladder qualifiers_per_heat present");
+        assert_eq!(
+            field["desc"].as_str(),
+            Some("Equivalent to number eliminated"),
+            "Ladder qualifiers_per_heat must document its meaning: {}",
+            field
+        );
+    });
+}
+
 #[test]
 fn test_server_time_via_ack() {
     with_server(|_server, client, _| {
