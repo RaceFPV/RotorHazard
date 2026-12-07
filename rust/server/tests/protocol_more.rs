@@ -353,6 +353,44 @@ fn test_cluster_join_and_heartbeat() {
     });
 }
 
+#[test]
+fn test_heatgenerator_list_labels() {
+    with_server(|_server, client, _| {
+        let payload = client.emit_and_wait(
+            "load_data",
+            &json!({"load_types": ["heatgenerator_list"]}),
+            "heatgenerator_list",
+            T,
+        );
+        let gens = payload["generators"].as_array().expect("generators array");
+        // Upstream fixed the misspelled "Maxiumum pilots in class" label; the
+        // label ships to the UI, so the typo must not survive.
+        assert!(
+            !payload.to_string().contains("Maxiumum"),
+            "the misspelled generator label still ships: {}",
+            payload
+        );
+        // The Ladder generator now documents that its qualifier count equals
+        // the number of pilots eliminated.
+        let ladder = gens
+            .iter()
+            .find(|g| g["label"].as_str() == Some("Ladder"))
+            .expect("Ladder generator present");
+        let qualifiers = ladder["settings"]
+            .as_array()
+            .expect("ladder settings")
+            .iter()
+            .find(|f| f["name"].as_str() == Some("qualifiers_per_heat"))
+            .expect("qualifiers_per_heat field");
+        assert_eq!(
+            qualifiers["desc"].as_str(),
+            Some("Equivalent to number eliminated"),
+            "Ladder qualifier description missing: {}",
+            qualifiers
+        );
+    });
+}
+
 // The restart control must replace the process and come back serving the same
 // data dir/port. A bare exit passes any test that only checks the log, so this
 // waits for /api/status to answer again on the same URL.

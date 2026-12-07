@@ -383,7 +383,7 @@ pub fn generator_list() -> Value {
             "label": "Ranked fill",
             "settings": [
                 {"name": "qualifiers_per_heat", "label": "Maximum pilots per heat", "field_type": "BASIC_INT", "placeholder": "Auto"},
-                {"name": "total_pilots", "label": "Maxiumum pilots in class", "field_type": "BASIC_INT", "placeholder": "Auto"},
+                {"name": "total_pilots", "label": "Maximum pilots in class", "field_type": "BASIC_INT", "placeholder": "Auto"},
                 {"name": "seed_offset", "label": "Seed from rank", "field_type": "BASIC_INT", "value": 1},
                 {"name": "suffix", "label": "Heat title suffix", "field_type": "TEXT", "placeholder": "Main", "value": "Main"},
             ],
@@ -393,7 +393,7 @@ pub fn generator_list() -> Value {
             "label": "Balanced random fill",
             "settings": [
                 {"name": "qualifiers_per_heat", "label": "Maximum pilots per heat", "field_type": "BASIC_INT", "placeholder": "Auto"},
-                {"name": "total_pilots", "label": "Maxiumum pilots in class", "field_type": "BASIC_INT", "placeholder": "Auto"},
+                {"name": "total_pilots", "label": "Maximum pilots in class", "field_type": "BASIC_INT", "placeholder": "Auto"},
                 {"name": "seed_offset", "label": "Seed from rank", "field_type": "BASIC_INT", "value": 1},
                 {"name": "suffix", "label": "Heat title suffix", "field_type": "TEXT", "placeholder": "Qualifier", "value": "Qualifier"},
             ],
@@ -403,7 +403,7 @@ pub fn generator_list() -> Value {
             "label": "Ladder",
             "settings": [
                 {"name": "advances_per_heat", "label": "Advances per heat", "field_type": "BASIC_INT", "placeholder": "Auto"},
-                {"name": "qualifiers_per_heat", "label": "Seeded slots per heat", "field_type": "BASIC_INT", "placeholder": "Auto"},
+                {"name": "qualifiers_per_heat", "label": "Seeded slots per heat", "field_type": "BASIC_INT", "placeholder": "Auto", "desc": "Equivalent to number eliminated"},
                 {"name": "total_pilots", "label": "Pilots in class", "field_type": "BASIC_INT", "placeholder": "Auto"},
                 {"name": "seed_offset", "label": "Seed from rank", "field_type": "BASIC_INT", "value": 1},
                 {"name": "suffix", "label": "Heat title suffix", "field_type": "TEXT", "placeholder": "Main", "value": "Main"},

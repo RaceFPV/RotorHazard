@@ -652,8 +652,8 @@ impl SecondaryNode {
             let now = crate::state::monotonic();
             st.last_contact = now;
             st.num_contacts += 1;
-            let transit = if st.last_check_query_time > 0.0 { now - st.last_check_query_time } else { 0.0 };
-            if transit > 0.0 {
+            let transit = now - st.last_check_query_time;
+            if st.last_check_query_time > 0.0 && transit >= 0.0 {
                 st.latency.add((transit * 1000.0).round() as i64);
                 if !payload.is_null() {
                     let ts = payload.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -1264,13 +1264,17 @@ impl ClusterNodeSet {
         if !self.has_rec_events_secondaries() {
             return;
         }
-        let payload = json!({
+        let base = json!({
             "evt_name": evt_name,
             "evt_args": serde_json::to_string(evt_args).unwrap_or_default(),
         });
         for secondary in &self.secondaries {
             if secondary.rec_events() {
-                let _ = secondary.emit("cluster_event_trigger", payload.clone());
+                let mut payload = base.clone();
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("correction_ms".into(), json!(secondary.time_diff_median_ms()));
+                }
+                let _ = secondary.emit("cluster_event_trigger", payload);
             }
         }
     }
