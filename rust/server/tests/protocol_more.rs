@@ -335,6 +335,40 @@ fn test_suggest_without_history_reports_no_history() {
 }
 
 #[test]
+fn test_heatgenerator_total_pilots_label_is_corrected() {
+    // Upstream fixed the misspelled "Maxiumum pilots in class" field label to
+    // "Maximum pilots in class" in the ladder generator plugin.
+    with_server(|_server, client, _| {
+        let resp = client.emit_and_wait(
+            "load_data",
+            &json!({"load_types": ["heatgenerator_list"]}),
+            "heatgenerator_list",
+            T,
+        );
+        let gens = resp["generators"].as_array().expect("generators array");
+        for label in ["Ranked fill", "Balanced random fill"] {
+            let gen = gens
+                .iter()
+                .find(|g| g["label"].as_str() == Some(label))
+                .unwrap_or_else(|| panic!("generator {} missing: {}", label, resp));
+            let field = gen["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == "total_pilots")
+                .expect("total_pilots field");
+            assert_eq!(
+                field["label"].as_str(),
+                Some("Maximum pilots in class"),
+                "{} still carries the misspelled label: {}",
+                label,
+                field
+            );
+        }
+    });
+}
+
+#[test]
 fn test_cluster_join_and_heartbeat() {
     with_server(|_server, client, _| {
         let resp = client.emit_and_wait("join_cluster_ex",

@@ -28,11 +28,16 @@ On a Windows computer, an attached USB node will be referenced with a serial por
 
 The RotorHazard node code will need to be uploaded (flashed) to the Arduino using [the "standard" method](https://github.com/RotorHazard/RotorHazard/blob/main/src/node/readme_Arduino.md) (via the Arduino IDE). The NODE_NUMBER value (in "src/node/config.h") is ignored for USB nodes; it can be left at 0.
 
+#### Network Nodes
+
+Nodes may also be connected over the network, through a TCP-to-serial bridge -- see [doc/Network Nodes.md](Network%20Nodes.md).
+
 <br/>
 
 -----------------------------
 
 See Also:  
+[doc/Network Nodes.md](Network%20Nodes.md)  
 [doc/Hardware Setup.md](Hardware%20Setup.md)  
 [doc/Software Setup.md](Software%20Setup.md)  
 [doc/User Guide.md](User%20Guide.md)
