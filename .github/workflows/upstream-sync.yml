@@ -11,6 +11,9 @@ name: Upstream Sync
 #
 # Configuration:
 #   secret  LLM_API_KEY     bearer token for the provider (OpenRouter by default)
+#   secret  SYNC_TOKEN      fine-grained PAT (contents + pull-requests: write).
+#           Without it the sync falls back to GITHUB_TOKEN, whose PRs
+#           never trigger CI and need a manual approval every day.
 #   var     LLM_BASE_URL    override the endpoint (default OpenRouter chat completions)
 #   var     LLM_MODEL       override the model (default deepseek-v4.1-flash-1017)
 #   var     LLM_MAX_TOKENS  output cap (default 64000)
@@ -51,7 +54,11 @@ jobs:
         with:
           ref: rust
           fetch-depth: 0  # full history: the port diff is computed from it
-          token: ${{ secrets.GITHUB_TOKEN }}
+          # SYNC_TOKEN (fine-grained PAT, contents + pull-requests: write)
+          # makes the branch push and the PR trigger CI. With the default
+          # GITHUB_TOKEN GitHub suppresses those runs and every sync PR
+          # lands as action_required with zero jobs.
+          token: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Configure upstream remote and identity
         run: |
@@ -134,7 +141,8 @@ jobs:
           LLM_REASONING_EFFORT: ${{ vars.LLM_REASONING_EFFORT }}
           # PR delivery: needs pull-requests: write. SYNC_MODE=push
           # commits straight to rust instead (empty/undefined = pr).
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The PAT matters: a GITHUB_TOKEN-opened PR never runs CI.
+          GITHUB_TOKEN: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
           SYNC_MODE: ${{ vars.SYNC_MODE }}
           SYNC_ARGS: ${{ inputs.dry_run && '--dry-run' || '' }}
           SYNC_ARTIFACT_DIR: /tmp/sync-artifacts
