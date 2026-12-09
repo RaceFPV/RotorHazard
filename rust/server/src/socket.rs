@@ -3018,6 +3018,10 @@ fn register_export_import_handlers(socket: SocketRef, _state: SharedState) {
             "upd_set_info_text",
             json!("Updating firmware from the uploaded file..."),
         );
+        // Python's esp32_fwupd sets this when esptool has to be installed for
+        // the update; the Rust updater writes to the node directly, so the
+        // page is told it is never needed.
+        broadcast(&state, "upd_set_esptool_needed", json!(false));
         // take the port from the first hardware node (Python's
         // get_fwupd_serial_name for the S32_BPill)
         let node = state.hardware.lock().unwrap().as_ref().and_then(|hw| hw.nodes.first().cloned());
