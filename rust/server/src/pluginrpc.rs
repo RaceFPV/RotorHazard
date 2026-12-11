@@ -624,7 +624,7 @@ fn dispatch(state: &SharedState, object: &str, method: &str, args: &Value) -> Rp
             let name = arg_str("domain").ok_or("domain required")?;
             let label = arg_str("name").unwrap_or_else(|| name.clone());
             let page = arg_str("location").unwrap_or_else(|| "settings".to_string());
-            let order = arg_i64("order");
+            let order = arg_i64("order").filter(|order| *order != 0);
             state.plugin_panels.lock().unwrap().push(json!({
                 "name": name,
                 "label": label,
@@ -2061,8 +2061,16 @@ pub fn build_ui_payload(state: &SharedState, page: &str) -> Value {
     let markdowns = state.plugin_markdowns.lock().unwrap().clone();
     let quickbuttons = state.plugin_quickbuttons.lock().unwrap().clone();
 
+    let mut page_panels: Vec<&Value> = panels
+        .iter()
+        .filter(|p| p.get("page").and_then(|v| v.as_str()) == Some(page))
+        .collect();
+    page_panels.sort_by_key(|panel| {
+        let order = panel.get("order").and_then(|v| v.as_i64());
+        (order.is_none(), order.unwrap_or(0))
+    });
     let mut out = Vec::new();
-    for panel in panels.iter().filter(|p| p.get("page").and_then(|v| v.as_str()) == Some(page)) {
+    for panel in page_panels {
         let panel_name = panel.get("name").and_then(|v| v.as_str()).unwrap_or("");
 
         let settings: Vec<Value> = fields

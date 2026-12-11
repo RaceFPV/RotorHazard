@@ -3302,13 +3302,40 @@ fn register_export_import_handlers(socket: SocketRef, _state: SharedState) {
             data.get("key").and_then(|v| v.as_str()),
             data.get("value"),
         ) {
+            // Select Nodes sends add_flag: the new port is appended to the
+            // configured list rather than replacing it.
+            let value = if section == "GENERAL"
+                && key == "SERIAL_PORTS"
+                && data.get("add_flag").and_then(|v| v.as_bool()).unwrap_or(false)
+            {
+                let mut ports: Vec<String> =
+                    crate::db::get_config_value(&state, "GENERAL", "SERIAL_PORTS")
+                        .and_then(|v| v.as_array().cloned())
+                        .map(|ports| {
+                            ports
+                                .iter()
+                                .filter_map(|port| port.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                if let Some(requested) = value.as_array() {
+                    for port in requested.iter().filter_map(|port| port.as_str()) {
+                        if !ports.iter().any(|existing| existing == port) {
+                            ports.push(port.to_string());
+                        }
+                    }
+                }
+                json!(ports)
+            } else {
+                value.clone()
+            };
             // the RACE_START_DELAY_EXTRA_SECS value lives in config.json on Python;
             // the Rust build keeps GENERAL items in an in-memory map for now
             state.config_items.lock().unwrap().insert(
                 format!("{}_{}", section, key),
                 value.clone(),
             );
-            crate::phase3::persist_config_item(&state.data_dir, section, key, value);
+            crate::phase3::persist_config_item(&state.data_dir, section, key, &value);
             tracing::info!("post-write config MOCK_NODE_SIGNAL = {:?}",
                 crate::db::get_config_string(&state, "GENERAL", "MOCK_NODE_SIGNAL"));
             // switch the mock signal provider immediately rather than waiting

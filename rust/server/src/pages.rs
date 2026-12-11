@@ -217,6 +217,14 @@ pub fn page_context(path: &str, state: &crate::state::SharedState) -> serde_json
                     .unwrap_or(false)
             }),
         }),
+        "/settings" => {
+            let configured_ports = crate::db::get_config_value(state, "GENERAL", "SERIAL_PORTS")
+                .and_then(|v| v.as_array().map(|ports| !ports.is_empty()))
+                .unwrap_or(false);
+            json!({
+                "show_select_nodes": state.node_count() == 0 && !configured_ports,
+            })
+        }
         _ => serde_json::Value::Null,
     }
 }
