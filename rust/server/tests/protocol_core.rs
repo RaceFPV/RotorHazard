@@ -443,6 +443,40 @@ fn test_config_load_limiting() {
 }
 
 #[test]
+fn test_add_serial_port_keeps_configured() {
+    let mut server = spawn_server_with_config(&json!({
+        "SECRETS": {"ADMIN_USERNAME": "", "ADMIN_PASSWORD": ""},
+        "GENERAL": {"DEBUG": false, "MOCK_NODE_SIGNAL": "0", "SERIAL_PORTS": ["COM4"]},
+    }));
+    let mut client = SocketClient::connect(&server.base_url);
+    std::thread::sleep(Duration::from_millis(300));
+    client.drain();
+
+    client.emit("set_config", &json!({
+        "section": "GENERAL",
+        "key": "SERIAL_PORTS",
+        "value": ["COM5"],
+        "add_flag": true,
+    }));
+    std::thread::sleep(Duration::from_millis(500));
+
+    let config_path = server.data_dir.join("config.json");
+    let cfg: Value = std::fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(json!({}));
+    assert_eq!(
+        cfg["GENERAL"]["SERIAL_PORTS"],
+        json!(["COM4", "COM5"]),
+        "add_flag must append to the configured ports: {}",
+        cfg
+    );
+
+    client.disconnect();
+    server.stop();
+}
+
+#[test]
 fn test_set_option_visible_via_http() {
     with_server(|_server, client, _| {
         let token = test_token();
