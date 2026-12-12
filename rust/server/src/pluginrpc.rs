@@ -624,7 +624,10 @@ fn dispatch(state: &SharedState, object: &str, method: &str, args: &Value) -> Rp
             let name = arg_str("domain").ok_or("domain required")?;
             let label = arg_str("name").unwrap_or_else(|| name.clone());
             let page = arg_str("location").unwrap_or_else(|| "settings".to_string());
-            let order = arg_i64("order");
+            // order 0 is the default before panel order was supported: it goes
+            // after the page's own panels, so it is treated as no order
+            // (RHUI.register_ui_panel maps a 0 order to None).
+            let order = arg_i64("order").filter(|o| *o != 0);
             state.plugin_panels.lock().unwrap().push(json!({
                 "name": name,
                 "label": label,

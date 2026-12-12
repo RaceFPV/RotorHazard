@@ -217,6 +217,19 @@ pub fn page_context(path: &str, state: &crate::state::SharedState) -> serde_json
                     .unwrap_or(false)
             }),
         }),
+        "/settings" => {
+            // render_settings: show the "Select Nodes" button only when there
+            // are no nodes and no ports are configured. The Rust build keeps a
+            // fixed seat count (never zero), so the button stays hidden in
+            // practice, but the settings template now references the variable.
+            let serial_ports_configured =
+                crate::db::get_config_value(state, "GENERAL", "SERIAL_PORTS")
+                    .and_then(|v| v.as_array().map(|a| !a.is_empty()))
+                    .unwrap_or(false);
+            json!({
+                "show_select_nodes": state.node_count() == 0 && !serial_ports_configured,
+            })
+        }
         _ => serde_json::Value::Null,
     }
 }
