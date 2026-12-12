@@ -5,7 +5,7 @@
 - [User Interface Helpers](#user-interface-helpers)
 - [Data Fields](#data-fields)
 - [Database Access](#database-access)
-- [Data input/output](#data-input-output)
+- [Data input/output](#data-inputoutput)
 - [Heat Generation](#heat-generation)
 - [Class Ranking](#class-ranking)
 - [Race Points](#race-points)
@@ -52,7 +52,7 @@ When an *event* is *triggered*, all registered *handlers* are run. *Events* may 
 
 Register a *handler* using the `.on()` function, usually within your `initialize()` function.
 
-Handlers are given a `name` during registration. One handler with each `name` can be registered per *event*; registering with the same `name` and `event` multiple times will cause handlers to be overridden. Providing a `name` is not needed in most circumstances, as one will be automatically generated if not provided. If multiple *handlers* need bound to the same `event` in one plugin, separate `name`s are required.
+Handlers are given a `name` during registration. One handler with each `name` can be registered per *event*; registering with the same `name` and `event` multiple times will cause handlers to be overridden. Providing a `name` is not needed in most circumstances, as one will be automatically generated if not provided. If multiple *handlers* need to be bound to the same `event` in one plugin, separate `name`s are required.
 
 *Events* are registered with a *priority* that determines the order handlers are run, lower numbers first. Priorities < 100 are executed synchronously, blocking other code from executing until they finish. Priorities >= 100 are executed asynchronously, allowing the timer to continue running other code. Handlers should generally be run asynchronously, except initial registrations. **Python's `gevents` are not true threads, so code running asynchronously must call `gevent.idle` or `gevent.sleep` at frequent intervals to allow other parts of the server to execute.**
 
@@ -65,7 +65,7 @@ Registers a *handler* to an *event*. This causes the code in the *handler* to be
 - `event` (Evt|string): triggering *event* for this *handler*
 - `handler_fn` (function): function to run when this event triggers
 - `default_args` _optional_ (dict): provides default arguments for the handler; these arguments will be overridden if the `Event` provides arguments with the same keys.
-- `priority` _optional_ (int): event priority, as detailed above; if not set, default priority is 75 (synchronous) for intial registrations and 200 (asynchronous) for all others
+- `priority` _optional_ (int): event priority, as detailed above; if not set, default priority is 75 (synchronous) for initial registrations and 200 (asynchronous) for all others
 - `unique` _optional_ (boolean): if set to `True`, this *handler*'s thread will not be cancelled by other *handlers* with the same `name`
 - `name` _optional_ (string): sets this handler's `name`; if left unset, the `name` is automatically generated from the module name of the plugin.
 
@@ -173,7 +173,7 @@ Register a UI panel and assign it to a page. Returns all panels as `list[UIPanel
 - `name` (string): Internal identifier for this panel
 - `label` (string): Text used as visible panel header
 - `page` (string): Page to add panel to; one of "format", "marshal", "results", "run", "settings", "streams"
-- `order` _optional_ (int): Position on the page among its own panels, which have the base orders listed below; the panel is shown before the first page panel with a higher `order`, so `150` puts it between the panels at `100` and `200`. A panel with the same `order` as a page panel goes after it, and plugin panels with the same `order` appear in the order they were registered. With `None`, the panel goes after all of the page's panels (default: `None`)
+- `order` _optional_ (int): Position on the page among its own panels, which have the base orders listed below; the panel is shown before the first page panel with a higher `order`, so `150` puts it between the panels at `100` and `200`. A panel with the same `order` as a page panel goes after it, and plugin panels with the same `order` appear in the order they were registered. With `None`, the panel goes after all of the page's panels (default: `None`). `0` is the same as `None`, as it was the default before `order` was supported; to put a panel first, use a value from 1 to 99
 - `open` _optional_ (boolean): Whether panel is open or closed (default: `False`)
 
 Base orders of each page's own panels (a panel that is not shown, such as LED Control without LEDs, keeps its place in the order):
@@ -592,7 +592,7 @@ Heats are represented with the `Heat` class, which has the following properties:
 
 The sentinel value `RHUtils.HEAT_ID_NONE` should be used when no heat is defined.
 
-NOTE: Results should be accessed with the `db.heat_results` method and not by reading the `results` property directly. The `results` property is unreliable because results calulation is delayed to improve system performance. `db.heat_results` ensures the calculation is current, will return quickly from cache if possible, or will build it if necessary.
+NOTE: Results should be accessed with the `db.heat_results` method and not by reading the `results` property directly. The `results` property is unreliable because results calculation is delayed to improve system performance. `db.heat_results` ensures the calculation is current, will return quickly from cache if possible, or will build it if necessary.
 
 #### db.heats
 _Read only_
@@ -806,7 +806,7 @@ Delete all race classes. No return value.
 
 
 ### Race Formats
-Race formats are profiles of properties used to define parameters of individual races. Every race has an assigned format. A race formats may be assigned to a race class, which forces RotorHazard to switch to that formatwhen running races within the class.
+Race formats are profiles of properties used to define parameters of individual races. Every race has an assigned format. A race format may be assigned to a race class, which forces RotorHazard to switch to that format when running races within the class.
 
 Race formats are represented with the `RaceFormat` class, which has the following properties:
 - `id` (int): Internal identifier
@@ -847,8 +847,8 @@ The following values are valid for `start_behavior`.
 **Notice:** The race format specification is expected to be modified in future versions. Please consider this while developing plugins.
 - The type for `staging_delay_tones` may change to boolean.
 - The type for `unlimited_time` may change to boolean.
-- The type for `win_condition` may change to a members of dedicated class or become string-based for extensibility.
-- The type for `start_behavior` may change to a members of dedicated class.
+- The type for `win_condition` may change to a member of a dedicated class or become string-based for extensibility.
+- The type for `start_behavior` may change to a member of a dedicated class.
 
 #### db.raceformats
 _Read only_
@@ -933,8 +933,8 @@ Frequency sets are represented with the `Profiles` class, which has the followin
 - `f_ratio` (int): Unused legacy value
 
 `frequencies` can be JSON-unserialized (json.loads) to a dict:
-- `b`: list of band designations, ordered by seat number; values may string be null
-- `c`: list of band-channel designations, ordered by seat number; values may int be null
+- `b`: list of band designations, ordered by seat number; values may be string or None
+- `c`: list of band-channel designations, ordered by seat number; values may be int or None
 - `f`: list of frequencies, ordered by seat number; values are int
 
 `enter_ats` and `exit_ats` can be JSON-unserialized (json.loads) to a dict:
@@ -948,7 +948,7 @@ When a seat's frequency is a known channel but its band and channel are missing,
 
 **Notice:** The frequency set specification is expected to be modified in future versions. Please consider this while developing plugins.
 - Rename class
-- Siimplify serialization for `enter_ats`, `exit_ats`
+- Simplify serialization for `enter_ats`, `exit_ats`
 - Remove of unused `f_ratio`
 
 #### db.frequencysets
@@ -1001,7 +1001,7 @@ Saved races are represented with the `SavedRaceMeta` class, which has the follow
 - `results` (dict|None): Internal use only; see below
 - `_cache_status`: Internal use only
 
-NOTE: Results should be accessed with the `db.race_results` method and not by reading the `results` property directly. The `results` property is unreliable because results calulation is delayed to improve system performance. `db.race_results` ensures the calculation is current, will return quickly from cache if possible, or will build it if necessary.
+NOTE: Results should be accessed with the `db.race_results` method and not by reading the `results` property directly. The `results` property is unreliable because results calculation is delayed to improve system performance. `db.race_results` ensures the calculation is current, will return quickly from cache if possible, or will build it if necessary.
 
 #### db.races
 _Read only_
@@ -1184,7 +1184,7 @@ Laps are represented with the `SavedRaceLap` class, which has the following prop
 `Database.LapSource` describes the method used to enter a lap into the database:
 - `LapSource.REALTIME`: Lap added by (hardware) interface in real time
 - `LapSource.MANUAL`: Lap added manually by user in UI
-- `LapSource.RECALC`: Lap added after recalculation (marshaling) or RSSI data
+- `LapSource.RECALC`: Lap added after recalculation (marshaling) of RSSI data
 - `LapSource.AUTOMATIC`: Lap added by other automatic process
 - `LapSource.API`: Lap added by API (plugin)
 
@@ -1443,7 +1443,7 @@ Returns list of attached VRx control devices.
 Shuts down VRx control system.
 
 #### vrxcontrol.devices_by_pilot(seat, pilot_id)
-List VRx control deviced connected with a specific pilot.
+List VRx control devices connected with a specific pilot.
 - `seat` (int): seat number
 - `pilot_id` (int): ID of pilot
 
@@ -1705,7 +1705,7 @@ Translate `text`. Returns translated `string`, or `text` if not possible.
 
 ## Hardware Interface
 
-View information provided by the harware interface layer.
+View information provided by the hardware interface layer.
 These methods are accessed via `RHAPI.interface` 
 
 ### All Properties and Methods
@@ -1881,7 +1881,7 @@ _Read only_
 System path to user data directory. Returns `string`.
 
 
-## Utilitites
+## Utilities
 
 Helper functions and utilities for data handling. 
 These methods are accessed via `RHAPI.utils` 
