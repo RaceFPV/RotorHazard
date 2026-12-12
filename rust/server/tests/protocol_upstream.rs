@@ -63,3 +63,56 @@ fn test_cors_header_follows_config() {
         "configured CORS_ALLOWED_HOSTS should be advertised on the API"
     );
 }
+
+/// A plugin panel registered with order 0 carries no explicit order
+/// (RHUI.register_ui_panel maps a 0 order to None), so it sorts after the
+/// page's own panels rather than at the front.
+#[test]
+fn test_plugin_panel_order_zero_becomes_null() {
+    let mut server = spawn_server();
+    let mut client = SocketClient::connect(&server.base_url);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    client.drain();
+
+    client.emit(
+        "rhapi_call",
+        &json!({
+            "object": "ui",
+            "method": "register_panel",
+            "args": {"domain": "p_zero", "name": "P Zero", "location": "settings", "order": 0},
+        }),
+    );
+    client.emit(
+        "rhapi_call",
+        &json!({
+            "object": "ui",
+            "method": "register_panel",
+            "args": {"domain": "p_ordered", "name": "P Ordered", "location": "settings", "order": 150},
+        }),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(600));
+
+    client.emit(
+        "load_data",
+        &json!({"load_types": [{"type": "ui", "value": "settings"}]}),
+    );
+    let payload = client.wait_for("ui", std::time::Duration::from_secs(15));
+    let panels = payload["panels"].as_array().expect("panels array");
+    let zero = panels
+        .iter()
+        .find(|p| p["panel"]["name"] == "p_zero")
+        .expect("p_zero panel present");
+    assert!(
+        zero["panel"]["order"].is_null(),
+        "order 0 must become null: {}",
+        zero
+    );
+    let ordered = panels
+        .iter()
+        .find(|p| p["panel"]["name"] == "p_ordered")
+        .expect("p_ordered panel present");
+    assert_eq!(ordered["panel"]["order"].as_i64(), Some(150));
+
+    client.disconnect();
+    server.stop();
+}
