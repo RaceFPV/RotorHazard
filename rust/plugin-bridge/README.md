@@ -3,6 +3,9 @@
 Runs **third-party RHAPI plugins** against the Rust server without any
 Python inside the server itself.
 
+> End-user setup (install Python, add plugins, read the log):
+> [`../PLUGINS.md`](../PLUGINS.md).
+
 ## How it works
 
 ```
