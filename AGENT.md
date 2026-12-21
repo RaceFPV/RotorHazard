@@ -319,6 +319,16 @@ nothing (binary stays ~35 MB) and falls back to a system Python exactly as
 before. A release binary is ~65-67 MB on Linux; adding a Python version is a
 version bump + checksum bump in the script and a release-notes line.
 
+CI covers the payload in `rust-ci.yml`'s `runtime` job: it builds the host
+bundle (`build-runtime-bundle.sh`), asserts the bundle (>20 MB) and the built
+binary (>50 MB) carry it, runs the unit tests with `RUNTIME_EMBEDDED=true`
+(which unpacks the real payload and imports socketio in it) and finishes with
+`rust/plugin-bridge/test_embedded_runtime.sh` — the fixture plugin under a
+PATH with no python at all, plus a warm-restart check that the runtime is not
+unpacked twice. The `test` job now runs `cargo test --release` whole instead of
+a hand-picked --test list, so page_events/settings_page/scheduling/result_data/
+log_page/event_actions/redirect_routes are no longer sync-gate-only.
+
 The data directory belongs to the user — after an upgrade from the Python server
 it already holds their `config.json`, `database.db` and `plugins/`. The bridge
 therefore lives in its own `plugin-bridge/` subdirectory and nothing else in the

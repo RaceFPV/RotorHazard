@@ -49,16 +49,70 @@ jobs:
       - name: Build (release)
         run: cargo build --release --manifest-path rust/server/Cargo.toml
 
-      - name: Unit tests
-        run: cargo test --release --manifest-path rust/server/Cargo.toml --bins
-
-      - name: Protocol integration tests
-        run: cargo test --release --manifest-path rust/server/Cargo.toml --test protocol_core --test protocol_more --test protocol_autoadjust --test protocol_heartbeat --test protocol_upstream --test cors_policy
+      # Every suite, not a hand-picked list: page_events, settings_page,
+      # scheduling, result_data, log_page, event_actions and redirect_routes
+      # were missing from CI and only ran in the sync gate, so a change could
+      # pass CI and fail the next nightly port.
+      - name: Tests (unit + every integration suite)
+        run: cargo test --release --manifest-path rust/server/Cargo.toml
 
       - name: Node hardware (fake C5MK, eight seats on one port)
         run: |
           python3 -m pip install --quiet --break-system-packages "python-socketio==5.16.*" "python-engineio==4.13.*"
           PYTHON_BIN=python3 bash rust/server/tests/fixtures/test_c5mk_node.sh
+
+  runtime:
+    name: Embedded Python runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-cargo-runtime-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-runtime-
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev
+
+      - name: Build the runtime bundle for this runner
+        run: bash rust/tools/build-runtime-bundle.sh x86_64-unknown-linux-gnu manylinux2014_x86_64
+
+      - name: Assert the bundle is a real payload
+        run: |
+          BUNDLE=rust/server/runtime/x86_64-unknown-linux-gnu.tar.gz
+          test -f "$BUNDLE"
+          SIZE=$(stat -c %s "$BUNDLE")
+          echo "runtime bundle: $SIZE bytes"
+          test "$SIZE" -gt 20000000
+
+      - name: Build with the payload embedded and check the binary carries it
+        run: |
+          cargo build --release --manifest-path rust/server/Cargo.toml
+          SIZE=$(stat -c %s rust/target/release/rh-server)
+          echo "binary: $SIZE bytes"
+          # the embed is the only thing that makes the binary this large: a
+          # regression that silently drops the payload lands here
+          test "$SIZE" -gt 50000000
+
+      - name: Unit tests with the payload embedded (RUNTIME_EMBEDDED=true)
+        run: cargo test --release --manifest-path rust/server/Cargo.toml --bins
+
+      - name: End-to-end with no Python on PATH (fixture plugin + bundled runtime)
+        env:
+          PYTHON_BIN: python3
+        run: |
+          python3 -m pip install --quiet --break-system-packages 'python-socketio[client]==5.16.*' 'python-engineio==4.13.*' requests
+          BIN=rust/target/release/rh-server bash rust/plugin-bridge/test_embedded_runtime.sh
 
   plugins:
     name: Plugin compatibility (Connector-FPVTrackSide)

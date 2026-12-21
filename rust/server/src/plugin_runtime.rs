@@ -75,6 +75,16 @@ fn ensure(data_dir: &str, bytes: &[u8], revision: &str) -> Result<PathBuf, Strin
         let _ = fs::remove_dir_all(&tmp);
         return Err(err);
     }
+    // An archive without the interpreter is not a runtime: check before the
+    // swap so a bad payload leaves whatever worked before in place.
+    if !tmp.join(interpreter_rel()).is_file() {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(format!(
+            "runtime archive contains no {} (revision {})",
+            interpreter_rel(),
+            revision
+        ));
+    }
     if fs::write(tmp.join(".revision"), revision).is_err() {
         let _ = fs::remove_dir_all(&tmp);
         return Err(format!("cannot write the revision marker in {}", tmp.display()));
@@ -127,25 +137,66 @@ mod tests {
         dir
     }
 
-    /// A miniature payload with the real layout: `python/<interpreter>` and a
-    /// stdlib file, gzipped like the archive the release workflow builds.
-    fn sample_archive() -> Vec<u8> {
-        let mut builder = tar::Builder::new(Vec::new());
-        {
-            let mut add = |path: &str, mode: u32, data: &[u8]| {
-                let mut header = tar::Header::new_gnu();
-                header.set_size(data.len() as u64);
-                header.set_mode(mode);
-                header.set_cksum();
-                builder.append_data(&mut header, path, data).unwrap();
-            };
-            add(interpreter_rel(), 0o755, b"#!/bin/sh\necho 3.12.16\n");
-            add("python/lib/site.py", 0o644, b"# stdlib\n");
-        }
-        let tar_bytes = builder.into_inner().unwrap();
+    /// One entry of a synthetic payload.
+    enum Item<'a> {
+        File(&'a str, u32, &'a [u8]),
+        Symlink(&'a str, &'a str),
+        /// A regular file whose header name is written verbatim — the only way
+        /// to build an archive with a `..` path, since `append_data` refuses to
+        /// write one.
+        Raw(&'a str, u32, &'a [u8]),
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        std::io::Write::write_all(&mut gz, &tar_bytes).unwrap();
+        std::io::Write::write_all(&mut gz, data).unwrap();
         gz.finish().unwrap()
+    }
+
+    /// Build a .tar.gz from `items`, the way the release payload is laid out.
+    fn archive_with(items: &[Item]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for item in items {
+            match item {
+                Item::File(path, mode, data) => {
+                    let mut header = tar::Header::new_gnu();
+                    header.set_entry_type(tar::EntryType::Regular);
+                    header.set_size(data.len() as u64);
+                    header.set_mode(*mode);
+                    header.set_cksum();
+                    builder.append_data(&mut header, path, *data).unwrap();
+                }
+                Item::Symlink(path, target) => {
+                    let mut header = tar::Header::new_gnu();
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_size(0);
+                    header.set_mode(0o777);
+                    header.set_cksum();
+                    builder.append_link(&mut header, path, target).unwrap();
+                }
+                Item::Raw(name, mode, data) => {
+                    let mut header = tar::Header::new_gnu();
+                    header.set_entry_type(tar::EntryType::Regular);
+                    header.set_size(data.len() as u64);
+                    header.set_mode(*mode);
+                    let bytes = name.as_bytes();
+                    let gnu = header.as_gnu_mut().expect("gnu header");
+                    gnu.name[..bytes.len()].copy_from_slice(bytes);
+                    header.set_cksum();
+                    builder.append(&header, *data).unwrap();
+                }
+            }
+        }
+        gzip(&builder.into_inner().unwrap())
+    }
+
+    /// A miniature payload with the real layout: `python/<interpreter>` and a
+    /// stdlib file.
+    fn sample_archive() -> Vec<u8> {
+        archive_with(&[
+            Item::File(interpreter_rel(), 0o755, b"#!/bin/sh\necho 3.12.16\n"),
+            Item::File("python/lib/site.py", 0o644, b"# stdlib\n"),
+        ])
     }
 
     #[test]
@@ -213,6 +264,118 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_without_the_interpreter_is_rejected_and_keeps_a_working_tree() {
+        let dir = temp_dir("no-interpreter");
+        let root = dir.to_str().unwrap();
+        ensure(root, &sample_archive(), "rev-1").unwrap();
+        let marker_before = fs::read_to_string(runtime_dir(root).join(".revision")).unwrap();
+
+        // A payload with a stdlib but no interpreter must not replace the good one.
+        let bad = archive_with(&[Item::File("python/lib/site.py", 0o644, b"x")]);
+        let err = ensure(root, &bad, "rev-2").unwrap_err();
+        assert!(err.contains("contains no"), "unexpected error: {}", err);
+        assert_eq!(
+            fs::read_to_string(runtime_dir(root).join(".revision")).unwrap(),
+            marker_before,
+            "a bad payload replaced the working tree"
+        );
+        assert!(python_path(root).is_some(), "the working interpreter is gone");
+        assert!(
+            !Path::new(root).join("plugin-runtime.tmp").exists(),
+            "a rejected payload left its temp tree behind"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_interpreter_is_repaired_under_the_same_revision() {
+        let dir = temp_dir("repair");
+        let root = dir.to_str().unwrap();
+        let python = ensure(root, &sample_archive(), "rev-1").unwrap();
+        fs::remove_file(&python).unwrap();
+        assert!(python_path(root).is_none());
+        // Same revision, interpreter gone: the marker alone must not short-circuit.
+        let repaired = ensure(root, &sample_archive(), "rev-1").unwrap();
+        assert!(repaired.is_file(), "the interpreter was not restored");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_temp_tree_is_cleared_before_unpacking() {
+        let dir = temp_dir("stale-tmp");
+        let root = dir.to_str().unwrap();
+        let tmp = dir.join("plugin-runtime.tmp");
+        fs::create_dir_all(tmp.join("python/bin")).unwrap();
+        fs::write(tmp.join("python/bin/leftover"), "junk").unwrap();
+        ensure(root, &sample_archive(), "rev-1").unwrap();
+        assert!(
+            !tmp.exists(),
+            "the stale temp tree survived the unpack"
+        );
+        assert!(
+            !runtime_dir(root).join("python/bin/leftover").exists(),
+            "a file from the stale temp tree leaked into the runtime"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn python_path_is_none_until_the_runtime_is_unpacked() {
+        let dir = temp_dir("none");
+        let root = dir.to_str().unwrap();
+        assert!(python_path(root).is_none());
+        ensure(root, &sample_archive(), "rev-1").unwrap();
+        assert!(python_path(root).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_in_the_archive_are_kept_as_symlinks() {
+        let dir = temp_dir("symlink");
+        let root = dir.to_str().unwrap();
+        let archive = archive_with(&[
+            Item::File("python/bin/python3.12", 0o755, b"#!/bin/sh\necho 3.12.16\n"),
+            Item::Symlink("python/bin/python3", "python3.12"),
+        ]);
+        let python = ensure(root, &archive, "rev-1").unwrap();
+        let meta = fs::symlink_metadata(&python).unwrap();
+        assert!(
+            meta.file_type().is_symlink(),
+            "the interpreter symlink was flattened to a file"
+        );
+        assert_eq!(
+            fs::read_link(&python).unwrap(),
+            PathBuf::from("python3.12")
+        );
+        // and the interpreter is still usable through the link
+        let status = std::process::Command::new(&python)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_escaping_the_destination_is_not_unpacked() {
+        let dir = temp_dir("traversal");
+        let root = dir.to_str().unwrap();
+        let archive = archive_with(&[
+            Item::File(interpreter_rel(), 0o755, b"#!/bin/sh\necho 3.12.16\n"),
+            Item::Raw("../../escape.txt", 0o644, b"escaped"),
+        ]);
+        // tar-rs either skips the escaping entry or refuses the archive; what
+        // must never happen is a file written outside the runtime directory.
+        let _ = ensure(root, &archive, "rev-1");
+        assert!(
+            !dir.join("escape.txt").exists() && !dir.parent().unwrap().join("escape.txt").exists(),
+            "an archive entry was written outside the runtime directory"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_build_without_a_payload_is_inert() {
         if RUNTIME_EMBEDDED {
             return; // this build carries the runtime; nothing to assert here
@@ -221,6 +384,46 @@ mod tests {
         let root = dir.to_str().unwrap();
         assert_eq!(materialise(root).unwrap(), None);
         assert!(!runtime_dir(root).exists(), "materialise created a runtime dir");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_embedded_payload_is_a_gzip_archive_with_a_revision() {
+        if !RUNTIME_EMBEDDED {
+            return;
+        }
+        assert_eq!(&RUNTIME_BYTES[..2], &[0x1f, 0x8b], "payload is not gzip");
+        assert!(
+            RUNTIME_BYTES.len() > 1_000_000,
+            "payload is implausibly small: {} bytes",
+            RUNTIME_BYTES.len()
+        );
+        assert_eq!(RUNTIME_REVISION.len(), 16, "revision is not a 64-bit hash");
+        assert!(RUNTIME_REVISION.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    /// The strongest check there is: unpack the *real* payload this binary
+    /// carries and make its interpreter import the bridge's dependency.
+    #[test]
+    fn the_embedded_payload_unpacks_and_its_python_imports_socketio() {
+        if !RUNTIME_EMBEDDED {
+            return;
+        }
+        let dir = temp_dir("embedded");
+        let root = dir.to_str().unwrap();
+        let python = materialise(root)
+            .expect("materialise the embedded runtime")
+            .expect("this build carries a runtime");
+        let out = std::process::Command::new(&python)
+            .args(["-c", "import socketio, engineio, requests, websocket; print('ok')"])
+            .output()
+            .expect("run the bundled interpreter");
+        assert!(
+            out.status.success(),
+            "bundled python cannot import the bridge deps: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
         let _ = fs::remove_dir_all(&dir);
     }
 }

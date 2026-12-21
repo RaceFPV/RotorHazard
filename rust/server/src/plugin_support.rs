@@ -859,4 +859,76 @@ mod tests {
         assert_eq!(status.runtime_python.as_deref(), Some(found.as_str()));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// A runtime interpreter that cannot import socketio must not be chosen:
+    /// that is the point of probing rather than trusting a path.
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_python_without_socketio_is_not_chosen() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("runtime-no-socketio");
+        let root = dir.to_str().unwrap();
+        let script = dir.join("plugin-runtime/python/bin/python3");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/bin/sh\nprintf '3.12.16\\nno\\n'\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let found = find_python(root);
+        assert_ne!(
+            found.as_deref(),
+            Some(script.to_string_lossy().as_ref()),
+            "a runtime python that cannot import socketio was chosen"
+        );
+        let status = status();
+        assert!(
+            status.runtime_python.is_none(),
+            "runtime_python must stay unset when the bundled interpreter is unusable"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// plugin_list carries the runtime fields the UI/verification read.
+    #[cfg(unix)]
+    #[test]
+    fn plugin_list_payload_reports_the_runtime() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("payload-runtime");
+        let root = dir.to_str().unwrap();
+        let script = dir.join("plugin-runtime/python/bin/python3");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/bin/sh\nprintf '3.12.16\\nyes\\n'\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let found = find_python(root).expect("the bundled interpreter is found");
+        set_status(|s| s.runtime_embedded = crate::plugin_runtime::embedded());
+        let payload = plugin_list_payload(root, &std::collections::HashMap::new());
+        assert_eq!(payload["bridge"]["python"].as_str(), Some(found.as_str()));
+        assert_eq!(
+            payload["bridge"]["runtime_python"].as_str(),
+            Some(found.as_str())
+        );
+        assert_eq!(
+            payload["bridge"]["runtime_embedded"].as_bool(),
+            Some(crate::plugin_runtime::embedded())
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// No plugins means no bridge and no runtime unpack: the payload is only
+    /// spent when something needs it.
+    #[test]
+    fn autostart_without_plugins_does_not_unpack_a_runtime() {
+        let dir = temp_dir("autostart-idle");
+        let root = dir.to_str().unwrap();
+        autostart(root, 1);
+        assert!(
+            !dir.join("plugin-runtime").exists(),
+            "a runtime was unpacked with no plugins installed"
+        );
+        assert!(
+            !dir.join("plugin-bridge").exists(),
+            "the bridge was written with no plugins installed"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
