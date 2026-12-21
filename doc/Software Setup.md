@@ -2,13 +2,13 @@
 
 - [Introduction](#introduction)
 - [Install RotorHazard on a Raspberry Pi](#install-rotorhazard-on-a-raspberry-pi)
+- [Other Operating Systems](#other-operating-systems)
 - [The Data Directory](#the-data-directory)
 - [Running the RotorHazard Server](#running-the-rotorhazard-server)
 - [RotorHazard Node Code](#rotorhazard-node-code)
 - [Enable Port Forwarding](#enable-port-forwarding)
 - [Optional Components](#optional-components)
 - [Updating an Existing Installation](#updating-an-existing-installation)
-- [Other Operating Systems](#other-operating-systems)
 - [Viewing Database Files](#viewing-database-files)
 - [RotorHazard Portable](#rotorhazard-portable)
 - [Logging](#logging)
@@ -25,7 +25,7 @@ Once the server is setup and running, see the RotorHazard Race Timer [User Guide
 
 ### 1. Install the Raspberry Pi Operating System
 
-Note: Many of the setup commands below require that the Rasperry Pi has internet access.
+Note: Many of the setup commands below require that the Raspberry Pi has internet access.
 
 Install the Raspberry Pi OS, following the official instructions: https://www.raspberrypi.org/help
 
@@ -170,6 +170,91 @@ The contents of the "config.json" file must be in valid JSON format. A validator
 
 ----------------------------------------------------------------------------
 
+<a id="otheros"></a>
+## Other Operating Systems
+
+The RotorHazard server may be run on any computer with an operating system that supports Python. In these alternate configurations, one or more hardware nodes may be connected via USB -- see [doc/USB Nodes.md](USB%20Nodes.md) for more information. The server may also be run using simulated (mock) nodes. (See also the [doc/Windows Run Script.md](Windows%20Run%20Script.md) documentation.)
+
+**To install the RotorHazard server on these systems:**
+
+1. If the computer does not already have Python installed, download and install Python from https://www.python.org/downloads . The minimum version of Python needed for RotorHazard is 3.10. To check if Python is installed and the version, open up a command prompt and enter ```python --version```
+
+2. From the RotorHazard [Releases page on github](https://github.com/RotorHazard/RotorHazard/releases), download the "Source code (zip)" file.
+
+3. Unzip the downloaded file into a directory (aka folder) on the computer.
+
+4. Open up a command prompt and navigate to the topmost RotorHazard directory.
+
+5. Create a Python virtual environment ('venv') by entering: ```python -m venv --system-site-packages .venv```
+
+6. Activate the Python virtual environment ('venv'):
+
+  * On a Windows system the command to use will likely be: ```.venv\Scripts\activate.bat```
+
+  * On a Linux system the command to use will likely be: ```source .venv/bin/activate```
+
+7. Using the same command prompt, navigate to the ```src/server``` directory in the RotorHazard files (using the 'cd' command).
+
+8. Install the RotorHazard server dependencies using the 'reqsNonPi.txt' file, using one of the commands below. (Note that this command may require administrator access to the computer, and the command may take a few minutes to finish).
+
+  * On a Windows system the command to use will likely be:<br/>```python -m pip install -r reqsNonPi.txt```<br>
+
+Note: If the above command fails with a message like "error: Microsoft Visual C++ 14.0 is required", the "Desktop development with C++" Tools may be downloaded (from [here](https://aka.ms/vs/17/release/vs_BuildTools.exe)) and installed to satisfy the requirement.<br>
+
+  * On a Linux system the command to use will likely be:<br/>```pip install -r reqsNonPi.txt```
+
+
+**To run the RotorHazard server on these systems:**
+
+1. Open up a command prompt and navigate to the topmost RotorHazard directory.
+
+2. Activate the Python virtual environment ('venv')
+  * On a Windows system the command to use will likely be: ```.venv\Scripts\activate.bat```
+
+  * On a Linux system the command to use will likely be: ```source .venv/bin/activate```
+
+3. Using the same command prompt, navigate to the ```src/server``` directory.
+
+4. Enter: ```python server.py```
+
+5. If the server starts up properly, you should see various log messages, including one like this:
+    ```
+    Running http server at port 5000
+    ```
+
+6. The server may be stopped by hitting Ctrl-C
+
+If hardware nodes are connected via USB or over the network, they will need to be configured in the _Serial Ports_ section on the _Advanced Settings_ page in the _Hardware_ panel (see [doc/USB Nodes.md](USB%20Nodes.md) and [doc/Network Nodes.md](Network%20Nodes.md) for details).
+
+If no hardware nodes are configured, the server will operate using simulated (mock) nodes. In this mode the web-GUI interface may be explored and tested.
+
+To view the web-GUI interface, open up a web browser and enter into the address bar: ```localhost:5000``` (If the HTTP_PORT value in the configuration has been changed then use that value instead of 5000). If the server is running then the RotorHazard main page should appear. Note that pages reserved for the race director (Admin/Settings) are password protected with the username and password specified in the configuration.
+
+**To update an existing installation:**
+
+1. From the RotorHazard [Releases page on github](https://github.com/RotorHazard/RotorHazard/releases), download the "Source code (zip)" file.
+
+2. Unzip the downloaded file into the RotorHazard directory (aka folder) on the computer, overwriting the existing version.
+
+3. Using the command prompt, navigate to the topmost RotorHazard directory.
+
+4. Activate the Python virtual environment ('venv'):
+
+  * On a Windows system the command to use will likely be: ```.venv\Scripts\activate.bat```
+
+  * On a Linux system the command to use will likely be: ```source .venv/bin/activate```
+
+5. Using the command prompt, navigate to the ```src/server``` directory.
+
+6. Enter the update command:
+
+  * On a Windows system the command to use will likely be:<br/>```python -m pip install --upgrade --no-cache-dir -r reqsNonPi.txt```
+
+  * On a Linux system the command to use will likely be:<br/>```pip install --upgrade --no-cache-dir -r reqsNonPi.txt```
+<br>
+
+----------------------------------------------------------------------------
+
 ## The Data Directory
 
 > [!TIP]
@@ -181,7 +266,7 @@ The data directory may contain:
 
 * Event database (`/database.db`)
 * Archived events and event database backups
-* Configurtaion file (`/config.json`)
+* Configuration file (`/config.json`)
 * Server logs (`/logs/`)
 * A public front-end–accessible directory (`/shared/`)
 * User-installed plugins (`/plugins/`) 
@@ -308,7 +393,7 @@ For the S32_BPill board, the recommended method for installing the currently-rel
 The "dtoverlay=miniuart-bt" line needs to have been added to the 'boot' _config.txt_ file for the flash-update to succeed (see instructions above).<br>
 Note that the flash-update steps described in '[src/node/readme_S32_BPill.md](../src/node/readme_S32_BPill.md)' are for developers who wish to build the S32_BPill node firmware from the source code.
 
-ESP32-C5 based nodes ([Widscan58](https://github.com/CapnBry/widscan58) or [FPVGate C5MK](https://github.com/LouisHitchcock/FPVGateC5MK) firmware), connected via USB, may also be flash-updated using the `Update Nodes` button.
+ESP32-C5 based nodes ([Widscan58](https://github.com/CapnBry/widscan58) or [FPVGate C5MK](https://github.com/LouisHitchcock/FPVGateC5MK) firmware), connected via USB, may also be flash-updated using the `Update Nodes` button. See [doc/ESP32-C5 Nodes.md](ESP32-C5%20Nodes.md) for more information.
 
 The node-code version may be viewed in the Server Log, and via the "About RotorHazard" item in the drop-down menu.
 
@@ -343,12 +428,12 @@ The installation of a real-time clock module allows the RotorHazard timer to mai
 
 Support for WS2812b LED strips (and panels) is provided by the Python library '[rpi-ws281x](https://github.com/rpi-ws281x/rpi-ws281x-python)', which is among the libraries installed via the `pip install -r requirements.txt` command. LED configuration is changed from the _Advanced Settings_ page.
 
-The `Count` value must be set to the Number of LED pixels connected. LEDs will not operate is this value is 0. The following items may also be configured:
+The `Count` value must be set to the Number of LED pixels connected. LEDs will not operate if this value is 0. The following items may also be configured:
 
 * `Panel Rows`: Number of rows in a multiline LED display panel. `Count` must be evenly divisible by this value.
 * `Panel Rotation`: Rotates panel images in 90° increments
 * `Panel Row Ordering`: Enables column inversion for even-numbered rows
-* `GPIO Number`: GPIO number which is connected to the pixels; this not the hardware pin index (default 10 uses SPI '/dev/spidev0.0')
+* `GPIO Number`: GPIO number which is connected to the pixels; this is not the hardware pin index (default 10 uses SPI '/dev/spidev0.0')
 * `Frequency (Hz)`: LED signal frequency in hertz (usually 800000)
 * `DMA`: DMA channel to use for generating signal (default 10)
 * `Inverted Control Signal`: Inverts the control signal for use with NPN transistor level shift
@@ -442,91 +527,6 @@ Note:
 
 ----------------------------------------------------------------------------
 
-<a id="otheros"></a>
-## Other Operating Systems
-
-The RotorHazard server may be run on any computer with an operating system that supports Python. In these alternate configurations, one or more hardware nodes may be connected via USB -- see [doc/USB Nodes.md](USB%20Nodes.md) for more information. The server may also be run using simulated (mock) nodes. (See also the [doc/Windows Run Script.md](Windows%20Run%20Script.md) documentation.)
-
-**To install the RotorHazard server on these systems:**
-
-1. If the computer does not already have Python installed, download and install Python from https://www.python.org/downloads . The minimum version of Python needed for RotorHazard is 3.10. To check if Python is installed and the version, open up a command prompt and enter ```python --version```
-
-2. From the RotorHazard [Releases page on github](https://github.com/RotorHazard/RotorHazard/releases), download the "Source code (zip)" file.
-
-3. Unzip the downloaded file into a directory (aka folder) on the computer.
-
-4. Open up a command prompt and navigate to the topmost RotorHazard directory.
-
-5. Create a Python virtual environment ('venv') by entering: ```python -m venv --system-site-packages .venv```
-
-6. Activate the Python virtual environment ('venv'):
-
-  * On a Windows system the command to use will likely be: ```.venv\Scripts\activate.bat```
-
-  * On a Linux system the command to use will likely be: ```source .venv/bin/activate```
-
-7. Using the same command prompt, navigate to the ```src/server``` directory in the RotorHazard files (using the 'cd' command).
-
-8. Install the RotorHazard server dependencies using the 'reqsNonPi.txt' file, using one of the commands below. (Note that this command may require administrator access to the computer, and the command may take a few minutes to finish).
-
-  * On a Windows system the command to use will likely be:<br/>```python -m pip install -r reqsNonPi.txt```<br>
-
-Note: If the above command fails with a message like "error: Microsoft Visual C++ 14.0 is required", the "Desktop development with C++" Tools may be downloaded (from [here](https://aka.ms/vs/17/release/vs_BuildTools.exe)) and installed to satisfy the requirement.<br>
-
-  * On a Linux system the command to use will likely be:<br/>```pip install -r reqsNonPi.txt```
-
-
-**To run the RotorHazard server on these systems:**
-
-1. Open up a command prompt and navigate to the topmost RotorHazard directory.
-
-2. Activate the Python virtual environment ('venv')
-  * On a Windows system the command to use will likely be: ```.venv\Scripts\activate.bat```
-
-  * On a Linux system the command to use will likely be: ```source .venv/bin/activate```
-
-3. Using the same command prompt, navigate to the ```src/server``` directory.
-
-4. Enter: ```python server.py```
-
-5. If the server starts up properly, you should see various log messages, including one like this:
-    ```
-    Running http server at port 5000
-    ```
-
-1. The server may be stopped by hitting Ctrl-C
-
-If hardware nodes are connected via USB or over the network, they will need to be configured in the _Serial Ports_ section on the _Advanced Settings_ page in the _Hardware_ panel (see [doc/USB Nodes.md](USB%20Nodes.md) and [doc/Network Nodes.md](Network%20Nodes.md) for details).
-
-If no hardware nodes are configured, the server will operate using simulated (mock) nodes. In this mode the web-GUI interface may be explored and tested.
-
-To view the web-GUI interface, open up a web browser and enter into the address bar: ```localhost:5000``` (If the HTTP_PORT value in the configuration has been changed then use that value instead of 5000). If the server is running then the RotorHazard main page should appear. Note that pages reserved for the race director (Admin/Settings) are password protected with the username and password specified in the configuration.
-
-**To update an existing installation:**
-
-1. From the RotorHazard [Releases page on github](https://github.com/RotorHazard/RotorHazard/releases), download the "Source code (zip)" file.
-
-2. Unzip the downloaded file into the RotorHazard directory (aka folder) on the computer, overwriting the existing version.
-
-3. Using the command prompt, navigate to the topmost RotorHazard directory.
-
-4. Activate the Python virtual environment ('venv'):
-
-  * On a Windows system the command to use will likely be: ```.venv\Scripts\activate.bat```
-
-  * On a Linux system the command to use will likely be: ```source .venv/bin/activate```
-
-5. Using the command prompt, navigate to the ```src/server``` directory.
-
-6. Enter the update command:
-
-  * On a Windows system the command to use will likely be:<br/>```python -m pip install --upgrade --no-cache-dir -r reqsNonPi.txt```
-
-  * On a Linux system the command to use will likely be:<br/>```pip install --upgrade --no-cache-dir -r reqsNonPi.txt```
-<br>
-
-----------------------------------------------------------------------------
-
 <a id="viewdb"></a>
 ## Viewing Database Files
 
@@ -536,7 +536,7 @@ A database file may be loaded into the RotorHazard server via the "--viewdb" com
 ```
 python server.py --viewdb dbFileName.db [pagename] [browsercmd]
 ```
-The current server database is backed up and the specified one is loaded. If a 'pagename' value (i.e., "results") is given then a web browser is launched showing the RotorHazard web GUI at the specified page. If a 'browsercmd' value is given then that command is used to launch the web browser (for instance, a value of "C:\Program Files\Mozilla Firefox\firefox.exe" could be specified to launch the Firefox browser on a PC where is it installed but is not the default browser).
+The current server database is backed up and the specified one is loaded. If a 'pagename' value (i.e., "results") is given then a web browser is launched showing the RotorHazard web GUI at the specified page. If a 'browsercmd' value is given then that command is used to launch the web browser (for instance, a value of "C:\Program Files\Mozilla Firefox\firefox.exe" could be specified to launch the Firefox browser on a PC where it is installed but is not the default browser).
 
 The "--launchb" command-line argument can be specified to launch a web browser after the server starts up:
 ```
@@ -550,7 +550,7 @@ python server.py --launchb [pagename] [browsercmd]
 
 A "portable" version of the RotorHazard server, which can be useful for viewing database files on a Windows PC, may be found [here](http://www.rotorhazard.com/portable). To use it, download the "rhPortable...zip" file, unpack it into a local directory, and then drag-and-drop a database file onto the 'runRotorHazard' batch file. This will launch a local copy of the RotorHazard server, load the database file, and launch a web browser for viewing the GUI. Sample RotorHazard database files may be found [here](http://www.rotorhazard.com/dbsamples). The server can be terminated by entering Ctrl-C on its console window.
 
-(The "rhPortable...zip" file includes the needed Python support. The the 'runRotorHazardFF' batch file will attempt to launch the Firefox browser.)
+(The "rhPortable...zip" file includes the needed Python support. The 'runRotorHazardFF' batch file will attempt to launch the Firefox browser.)
 
 ----------------------------------------------------------------------------
 
@@ -585,6 +585,7 @@ When troubleshooting, another place to check for error messages is the system lo
 See Also:<br/>
 [doc/Hardware Setup.md](Hardware%20Setup.md)<br/>
 [doc/USB Nodes.md](USB%20Nodes.md)<br/>
+[doc/ESP32-C5 Nodes.md](ESP32-C5%20Nodes.md)<br/>
 [doc/Network Nodes.md](Network%20Nodes.md)<br/>
 [doc/User Guide.md](User%20Guide.md)<br/>
 [Build Resources (PCB, etc) &#10132;&#xFE0E;](https://github.com/RotorHazard/RotorHazard/tree/main/resources/README.md)

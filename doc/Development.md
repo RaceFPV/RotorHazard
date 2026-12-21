@@ -12,7 +12,7 @@ Keep pull requests focused on one thing only, since this makes it easier to merg
 
 If you need help with pull requests there are guides on GitHub here: [GitHub - Creating a pull request](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/creating-a-pull-request)
 
-The main flow for a contributing is as follows:
+The main flow for contributing is as follows:
 
 1. Login to GitHub, go to the [RotorHazard repository](https://github.com/RotorHazard/RotorHazard) and press `fork`
 2. Then using the command line/terminal on your computer: `git clone <url to YOUR fork>`
@@ -49,7 +49,7 @@ If a PR is modifying functionality, try to avoid unnecessary whitespace changes 
 
 ## Project Files
 
-The "project" directory contains sample project files for the [IntelliJ IDEA](https://www.jetbrains.com/idea) and [Eclipse IDE](https://www.eclipse.org/eclipseide/) editor/environments. To use them, copy the relevent files/directories to the top-most RotorHazard directory.
+The "project" directory contains sample project files for the [IntelliJ IDEA](https://www.jetbrains.com/idea) and [Eclipse IDE](https://www.eclipse.org/eclipseide/) editor/environments. To use them, copy the relevant files/directories to the top-most RotorHazard directory.
 
 For [IntelliJ IDEA](https://www.jetbrains.com/idea), the Python plugin needs to be installed, [see here for documentation](https://www.jetbrains.com/help/idea/plugin-overview.html). The "RotorHazard.iml" file and ".idea" directory define the project, which may be loaded via "File | Open" menu item. 
 The [JetBrains PyCharm IDE](https://www.jetbrains.com/pycharm) may also be used.
