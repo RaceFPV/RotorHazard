@@ -72,7 +72,7 @@ class Config:
         self.config['GENERAL']['SECONDARIES'] = []
         self.config['GENERAL']['SECONDARY_TIMEOUT'] = 300  # seconds
         self.config['GENERAL']['DEBUG'] = False
-        self.config['GENERAL']['CORS_ALLOWED_HOSTS'] = '*'
+        self.config['GENERAL']['CORS_ALLOWED_HOSTS'] = ''  # empty allows same-origin only
         self.config['GENERAL']['ADMIN_SOCKET_AUTH'] = True
         self.config['GENERAL']['FORCE_S32_BPILL_FLAG'] = False
         self.config['GENERAL']['DEF_NODE_FWUPDATE_URL'] = ''
@@ -190,8 +190,7 @@ class Config:
                 'FORCE_S32_BPILL_FLAG',
                 'SHUTDOWN_BUTTON_GPIOPIN',
                 'SHUTDOWN_BUTTON_DELAYMS',
-                'DB_AUTOBKP_NUM_KEEP',
-                'MOCK_NODES'
+                'DB_AUTOBKP_NUM_KEEP'
             ],
             'LOGGING': [
                 'CONSOLE_LEVEL',

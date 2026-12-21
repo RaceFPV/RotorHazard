@@ -13,8 +13,8 @@
     - [Alternate Tuning Method](#alternate-tuning-method)
 - [Notes](#notes)
 - [Troubleshooting](#troubleshooting)
-    - [Missing Laps (System usually *Clear*)](#missing-laps-system-usually-clear)
-    - [Missing Laps (System usually *Crossing*)](#missing-laps-system-usually-crossing)
+    - [Missing Laps (Node usually *Clear*)](#missing-laps-node-usually-clear)
+    - [Missing Laps (Node usually *Crossing*)](#missing-laps-node-usually-crossing)
     - [Laps register on other parts of a course](#laps-register-on-other-parts-of-a-course)
     - [Many laps register at once](#many-laps-register-at-once)
     - [Laps take a long time to register](#laps-take-a-long-time-to-register)
@@ -55,7 +55,7 @@ In between *EnterAt* and *ExitAt*, the system will remain *Crossing* or *Clear* 
 
 At the beginning of a race there can be many quads going through the start gate at the same time, and this can result in lower RSSI values being detected on some of the nodes (which could result in an initial gate pass being missed). To account for this, the following settings may be configured:
 
-*Start of race EnterAt/ExitAt lowering amount (percent):* Sets the amount that the EnterAt and ExitAt values for all nodes will be reduced, as a percentage. For instance, if 30 (percent) is configured, the EnterAt value will be lowered to a value that is 30% closer to the ExitAt value. (So if EnterAt=90 and ExitAt=80, the EnterAt value will be lowered to 87.) The ExitAt value will be also be lowered by the same amount.
+*Start of race EnterAt/ExitAt lowering amount (percent):* Sets the amount that the EnterAt and ExitAt values for all nodes will be reduced, as a percentage. For instance, if 30 (percent) is configured, the EnterAt value will be lowered to a value that is 30% closer to the ExitAt value. (So if EnterAt=90 and ExitAt=80, the EnterAt value will be lowered to 87.) The ExitAt value will also be lowered by the same amount.
 
 *Start of race EnterAt/ExitAt lowering duration (seconds):* Sets the maximum amount of time (in seconds) that the EnterAt and ExitAt values will be lowered. If a gate crossing for a node is detected as completed before this time then the EnterAt and ExitAt values for that node will be restored then.
 
@@ -128,7 +128,7 @@ _Too many laps occur when **ExitAt** is too close to **EnterAt**, because laps e
 * Raise *EnterAt*, if possible
 * Lower *ExitAt*
 
-The *Minimum Lap Time* setting always keeps the first crossing and disards subsequent laps that occur too soon. In many instances, the second crossing is actually correct, such as when a pilot misses the gate and circles back to complete it. It is recommended to leave the *Minimum Lap Time* behavior at *Highlight* rather than *Discard* so that a race organizer can manually review each case.
+The *Minimum Lap Time* setting always keeps the first crossing and discards subsequent laps that occur too soon. In many instances, the second crossing is actually correct, such as when a pilot misses the gate and circles back to complete it. It is recommended to leave the *Minimum Lap Time* behavior at *Highlight* rather than *Discard* so that a race organizer can manually review each case.
 
 ### Laps take a long time to register
 ![Tuning Graph](img/Tuning%20Graph-09.svg)<br />

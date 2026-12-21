@@ -1,13 +1,13 @@
 import gevent.monkey
 gevent.monkey.patch_all()
 
+import os
 import sys
 from flask import Flask, render_template
 from flask_socketio import SocketIO
 import webbrowser
 
-sys.path.append('../interface')
-sys.path.append('/home/pi/RotorHazard/src/interface')  # Needed to run on startup
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'interface'))
 
 import RHInterface  #pylint: disable=import-error
 
@@ -42,7 +42,7 @@ def heartbeat_thread_function():
 gevent.spawn(heartbeat_thread_function)
 
 APP = Flask(__name__, static_url_path='/static')
-SOCKET_IO = SocketIO(APP, async_mode='gevent', cors_allowed_origins='*')
+SOCKET_IO = SocketIO(APP, async_mode='gevent', cors_allowed_origins=None)  # None allows same-origin only
 
 def __(s):
     return s
@@ -57,7 +57,7 @@ def start(port_val = 5080):
         webbrowser.open('http://127.0.0.1:'+str(port_val))
     gevent.spawn(openWindow)
     try:
-        SOCKET_IO.run(APP, host='0.0.0.0', port=port_val, debug=True, use_reloader=False)
+        SOCKET_IO.run(APP, host='0.0.0.0', port=port_val, debug=False, use_reloader=False)
     except KeyboardInterrupt:
         print("Server terminated by keyboard interrupt")
     except Exception as ex:

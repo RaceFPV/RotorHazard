@@ -361,10 +361,17 @@ ol.form {
 
 ol.form>li {
 	margin: 0.5rem 0;
+	display: flex;
+	flex-wrap: wrap;
+}
+
+ol.form .label-block {
+	flex-basis: 100%;
 }
 
 ol.form label {
 	font-weight: bold;
+	flex-basis: 100%;
 }
 
 ol.form .desc {
@@ -402,6 +409,36 @@ ol.form li+li {
 	margin-top: 0.5em;
 }
 
+ol.form input,
+ol.form textarea,
+ol.form select,
+ol.form .uifield-range {
+	flex: 1 1 0;
+}
+
+ol.form .input-with-icon {
+	flex: 1 1 0;
+	margin-left: 0.5em;
+}
+
+ol.form .input-with-icon input {
+	margin-left: 0;
+}
+
+ol.form input[type="checkbox"],
+ol.form input[type="radio"] {
+	width: auto;
+}
+
+ol.form > li > input[type="checkbox"] {
+	flex: 0 0 auto;
+	margin-right: auto;
+}
+
+ol.form > li > * + button {
+	margin-left: 0.5em;
+}
+
 @media (min-width: 40em) {
 	ol.form>li {
 		display: flex;
@@ -413,36 +450,17 @@ ol.form li+li {
 		width: calc(100% - 21em);
 		text-align: right;
 		margin-right: 0.5em;
+		flex-basis: auto;
+	}
+
+	ol.form label {
+		flex-basis: auto;
 	}
 
 	ol.form input,
 	ol.form textarea,
 	ol.form select,
 	ol.form .uifield-range {
-		flex: 1 1 0;
-		margin-left: 0.5em;
-	}
-
-	ol.form .input-with-icon {
-		flex: 1 1 0;
-		margin-left: 0.5em;
-	}
-
-	ol.form .input-with-icon input {
-		margin-left: 0;
-	}
-
-	ol.form input[type="checkbox"],
-	ol.form input[type="radio"] {
-		width: auto;
-	}
-
-	ol.form > li > input[type="checkbox"] {
-		flex: 0 0 auto;
-		margin-right: auto;
-	}
-
-	ol.form > li > * + button {
 		margin-left: 0.5em;
 	}
 }
@@ -610,6 +628,28 @@ dialog > button {
 	margin-top: 0.75rem;
 }
 
+/* node modules (Advanced Settings): one block per module, with its info, settings and messages */
+.node-module {
+	margin-top: 1.5rem;
+}
+
+.node-module:first-child {
+	margin-top: 0;
+}
+
+.node-module h3 {
+	overflow-wrap: anywhere;
+}
+
+.node-module-info li {
+	overflow-wrap: anywhere;
+}
+
+.node-module-message.error {
+	color: hsl(8.2, 86.5%, 53.7%);
+	font-weight: bold;
+}
+
 .serial-port-list-table .serial-port-details {
 	cursor: help;
 }
@@ -619,18 +659,38 @@ dialog > button {
 	white-space: nowrap;
 }
 
-.serial-port-access-ok {
-	color: hsl(120, 60%, 30%);
+/* popups listing serial ports or showing a port name (wider than other popups, to fit port descriptions and names) */
+.popup.serial-port-list-popup,
+.popup.serial-port-wide-popup {
+	max-width: min(40em, calc(100% - 2rem));
 }
 
-.serial-port-access-denied,
-.serial-port-list-warning {
-	color: hsl(0, 70%, 50%);
+.serial-port-wide-popup .popup-content p {
+	overflow-wrap: anywhere;
+}
+
+.serial-port-list-popup .serial-port-list-table td:last-child {
+	white-space: nowrap;
+}
+
+.serial-port-list-popup .serial-port-entry input {
+	width: 100%;
+	box-sizing: border-box;
+}
+
+/* notice popups for serial ports (long port names are wrapped) */
+.serial-port-notice .popup-content p {
+	overflow-wrap: anywhere;
 }
 
 .serial-port-status {
 	font-size: 0.875em;
 	margin-top: 0.25rem;
+	color: #fff;
+	background-color: #222;
+	padding: 0.5em;
+	border-radius: 0.5em;
+	flex-basis: 100%;
 }
 
 .serial-port-status:empty {
@@ -645,17 +705,17 @@ dialog > button {
 	/* status on its own line below the port input */
 	#serial-port-ui .serial-port-status {
 		flex-basis: 100%;
-		padding-left: calc(100% - 20em / 0.875);  /* align with input (label width + margins, at reduced font size) */
+		margin-left: calc(100% - 21rem / 0.875);  /* align with input (label width + margins, at reduced font size) */
 	}
 }
 
 .serial-port-status-connected {
-	color: hsl(120, 60%, 30%);
+	background-color: hsl(92.7, 67.8%, 29.2%);
 }
 
 .serial-port-status-not_responding,
 .serial-port-status-not_connected {
-	color: hsl(0, 70%, 50%);
+	background-color: hsl(13.1, 64.6%, 37.6%);
 }
 
 .screen-reader-text {
@@ -1084,6 +1144,18 @@ main.page-home {
 	padding: 0 0.25rem;
 	flex: 1 0 7em;
 	align-self: flex-start;
+}
+
+/* server messages (whose class names may match '.node') are not limited to the node-card width */
+.server-messages li {
+	max-width: none;
+	margin: 0.5rem 0;
+	padding: 0;
+	min-width: 0;
+}
+
+.server-messages li.node {
+
 }
 
 .node-controls {
@@ -3039,6 +3111,7 @@ button.color-picker {
 	flex-direction: column;
 	justify-content: center;
 	padding: 1rem;
+	z-index: 2000;
 }
 
 .heat-plan .channel-selector-ui h3 {

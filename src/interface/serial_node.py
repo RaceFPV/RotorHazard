@@ -7,11 +7,23 @@ import time
 from time import monotonic
 
 from Node import Node
+import url_port
+from url_port import is_url_port
 from RHInterface import READ_REVISION_CODE, READ_MULTINODE_COUNT, MAX_RETRY_COUNT, \
                         validate_checksum, calculate_checksum, pack_8, pack_16, unpack_8, unpack_16, \
                         WRITE_CURNODE_INDEX, READ_CURNODE_INDEX, READ_NODE_SLOTIDX, \
                         READ_FW_VERSION, READ_FW_BUILDDATE, READ_FW_BUILDTIME, FW_TEXT_BLOCK_SIZE, \
                         JUMP_TO_BOOTLOADER, READ_FW_PROCTYPE, SEND_STATUS_MESSAGE
+
+try:
+    from util.SerialPortInfo import is_espressif_usb_port, is_onboard_uart_port, port_present
+except ImportError:
+    def is_espressif_usb_port(port):
+        return False
+    def is_onboard_uart_port(port):
+        return False
+    def port_present(port):
+        return True
 
 BOOTLOADER_CHILL_TIME = 2 # Delay for USB to switch from bootloader to serial mode
 SERIAL_BAUD_RATES = [921600, 115200]
@@ -20,14 +32,133 @@ DEF_S32BPILL_SERIAL_PORTS = ["ttyAMA0", "serial0"]
 REOPEN_INTERVAL_SECS = 2.0  # time between attempts to reopen a serial port lost due to an I/O error
 REOPEN_S32_DELAY_SECS = 0.25  # delay after reopening an S32_BPill port before communicating with the node
 SERIAL_WRITE_TIMEOUT_SECS = 1.0  # limit for a blocked write while probing for a node (e.g. Bluetooth serial port with no remote device)
+TEXT_COMMAND_TIMEOUT_SECS = 1.0  # limit for the reply to a text command sent to a node module
+TEXT_REPLY_MAX_BYTES = 8192  # limit for the length of a text-command reply
 try:
     import termios
     SERIAL_PORT_ERRORS = (IOError, termios.error)  # termios.error: tcflush on a vanished device (Linux)
 except ImportError:
     SERIAL_PORT_ERRORS = (IOError,)
 
+#
+# Network nodes: a SERIAL_PORTS entry may be a URL such as "socket://192.168.1.51:2217"
+# (a node behind a TCP-to-serial bridge) instead of a device path.
+#
+NET_NO_DATA_LIMIT = 8  # consecutive reads with no reply after which a network port counts as lost,
+NET_NO_DATA_SECS = 2.0  #  once it has also sent nothing for this long
+NET_STABLE_SECS = 30.0  # a network port lost again sooner than this after a reopen is retried less often
+NET_READ_TIMEOUT_SECS = 0.1  # read timeout for a network port
+
+#
+# Probing of a port added at runtime: the blocking calls are done on a worker thread and are limited in time,
+# so that a device that is not a node (or is in a bad state) can't stall the server.
+#
+PROBE_TIME_LIMIT_SECS = 30.0  # limit for finding a node on a port
+PROBE_OPEN_LIMIT_SECS = 20.0  # limit for opening the port (slow if Bluetooth)
+PROBE_IO_LIMIT_SECS = 5.0  # limit for closing the port, or for one transfer
+PROBE_MIN_LIMIT_SECS = 1.0  # a call is given at least this time
+PROBE_THREAD_IO = (os.name == 'nt')  # reads and writes block the server only on Windows
+
+class ProbeSerial(serial.Serial):
+    '''Serial port that is being checked for a node (a normal serial port after 'end_probe()')'''
+    rh_probe_deadline = None  # time when the probing is to end
+    rh_stuck = False  # True if a call did not return in time; the port is not used any more
+    rh_in_worker = False
+
+    def end_probe(self):
+        self.rh_probe_deadline = None
+
+    def _run(self, limit_secs, func, *args):
+        if self.rh_probe_deadline is None or self.rh_in_worker:
+            return func(self, *args)
+        if self.rh_stuck:
+            raise serial.SerialException("Port {} is not responding".format(self.port))
+        def do_call():
+            self.rh_in_worker = True
+            try:
+                return func(self, *args), None
+            except Exception as ex:  # returned instead of raised, as gevent prints exceptions raised in worker threads
+                return None, ex
+            finally:
+                self.rh_in_worker = False
+                if self.rh_stuck:  # returned too late
+                    try:
+                        serial.Serial.close(self)
+                    except Exception:
+                        pass
+        limit_secs = max(PROBE_MIN_LIMIT_SECS, min(limit_secs, self.rh_probe_deadline - monotonic()))
+        try:
+            result, err = gevent.get_hub().threadpool.spawn(do_call).get(timeout=limit_secs)
+        except gevent.Timeout:
+            self.rh_stuck = True
+            raise serial.SerialException("Port {} is not responding".format(self.port))
+        if err is not None:
+            raise err
+        return result
+
+    def _discard_and_close(self):
+        try:
+            self.reset_output_buffer()  # unsent data can delay the close
+        except Exception:
+            pass
+        serial.Serial.close(self)
+
+    def open(self):
+        return self._run(PROBE_OPEN_LIMIT_SECS, serial.Serial.open)
+
+    def close(self):
+        if self.rh_stuck:
+            return None  # (the worker thread closes it)
+        if self.rh_probe_deadline is None or not self.is_open:
+            return serial.Serial.close(self)
+        return self._run(PROBE_IO_LIMIT_SECS, ProbeSerial._discard_and_close)
+
+    def read(self, size=1):
+        if not PROBE_THREAD_IO:
+            return serial.Serial.read(self, size)
+        return self._run(PROBE_IO_LIMIT_SECS, serial.Serial.read, size)
+
+    def write(self, data):  #pylint: disable=arguments-renamed
+        if not PROBE_THREAD_IO:
+            return serial.Serial.write(self, data)
+        return self._run(PROBE_IO_LIMIT_SECS, serial.Serial.write, data)
+
+    def reset_input_buffer(self):
+        if not PROBE_THREAD_IO:
+            return serial.Serial.reset_input_buffer(self)
+        return self._run(PROBE_IO_LIMIT_SECS, serial.Serial.reset_input_buffer)
+
+def new_port_obj(comm, baudrate, probe_deadline=None):
+    '''Returns an unopened serial object for the given device path or URL port; if 'probe_deadline' is given then
+       the calls on a device do not block the server, until 'end_probe()' '''
+    if is_url_port(comm):
+        return serial.serial_for_url(comm, do_not_open=True, baudrate=baudrate, timeout=NET_READ_TIMEOUT_SECS, \
+                                     write_timeout=SERIAL_WRITE_TIMEOUT_SECS)
+    ser_class = ProbeSerial if probe_deadline is not None else serial.Serial
+    ser = ser_class(port=None, baudrate=baudrate, timeout=0.25, write_timeout=SERIAL_WRITE_TIMEOUT_SECS)
+    if probe_deadline is not None:
+        ser.rh_probe_deadline = probe_deadline
+    ser.setDTR(0)  # clear in case line is tied to node-processor reset
+    ser.setRTS(0)
+    ser.setPort(comm)
+    return ser
+
 def open_serial_port(ser):
     '''Opens the serial port on a worker thread so that a slow open (e.g. Bluetooth serial port) does not block the server'''
+    if is_url_port(ser.port):
+        # a network port is opened here: its gevent socket must belong to this thread's hub, and the
+        # connect is cooperative anyway (the timeout needs gevent's monkey patching, as in the server)
+        try:
+            with gevent.Timeout(url_port.CONNECT_TIMEOUT_SECS):
+                ser.open()
+        except gevent.Timeout:
+            ser.close()
+            raise serial.SerialException("Could not open port {}: timeout".format(ser.port))
+        url_port.tune_socket(ser._socket)
+        return
+    if getattr(ser, 'rh_probe_deadline', None) is not None:
+        ser.open()  # (uses a worker thread)
+        return
     def do_open():
         try:
             ser.open()
@@ -48,6 +179,7 @@ class SerialNode(Node):
         Node.__init__(self)
         self.index = index
         self.serial = node_serial_obj
+        self.io_lock = node_io_rlock_obj
         self.last_read_ok_time = None  # monotonic time of last successful read
 
     def node_log(self, interface, message):
@@ -72,6 +204,9 @@ class SerialNode(Node):
         if now < getattr(ser, 'rh_next_reopen_time', 0):
             return False
         ser.rh_next_reopen_time = now + REOPEN_INTERVAL_SECS
+        if is_url_port(ser.port):
+            self._start_url_port_reopen(interface)
+            return False
         try:
             open_serial_port(ser)
         except (IOError, ValueError):
@@ -83,6 +218,64 @@ class SerialNode(Node):
             self.multi_curnode_index_holder[0] = -1  # current multi-node index on processor is unknown
         self.node_log(interface, "Reopened serial port '{}'".format(ser.port))
         return False
+
+    def _start_url_port_reopen(self, interface):
+        '''Starts trying to reopen a lost network port, on its own greenlet because this is called with
+           the node I/O lock held, and an absent node would stall every node for the length of a timeout'''
+        ser = self.serial
+        reopen = getattr(ser, 'rh_reopen_greenlet', None)
+        if reopen is None or reopen.dead:
+            ser.rh_reopen_greenlet = gevent.spawn(self._url_port_reopen, interface)
+
+    def _url_port_reopen(self, interface):
+        '''Reopens a lost network port if a node answers on it (a bridge may accept connections with no
+           node behind it). No other I/O is done on the port while its reopen is pending.'''
+        ser = self.serial
+        answered = False
+        try:
+            open_serial_port(ser)
+            gevent.sleep(getattr(ser, 'rh_reopen_delay_secs', REOPEN_S32_DELAY_SECS))
+            answered = url_port.open_port_answers(ser)
+        except Exception as ex:  # (any kind, if the port is removed and closed meanwhile)
+            logger.debug("Unable to reopen '{}': {}".format(ser.port, ex))
+        if not answered or getattr(ser, 'rh_removed', False):
+            try:
+                ser.close()
+            except Exception:
+                pass
+            ser.rh_reopen_wait = url_port.next_retry_delay(getattr(ser, 'rh_reopen_wait', url_port.RETRY_MIN_SECS))
+            ser.rh_next_reopen_time = monotonic() + ser.rh_reopen_wait
+            return
+        now = monotonic()
+        ser.rh_no_data_count = 0
+        ser.rh_last_data_time = now
+        ser.rh_reopened_time = now
+        ser.rh_reopen_count = getattr(ser, 'rh_reopen_count', 0) + 1  # tells interface to restore node settings
+        if self.multi_curnode_index_holder:
+            self.multi_curnode_index_holder[0] = -1  # current multi-node index on processor is unknown
+        ser.rh_reopen_pending = False
+        self.node_log(interface, "Reopened serial port '{}'".format(ser.port))
+
+    def _url_port_silent(self, interface, data):
+        '''Counts consecutive reads with no reply on a network port. A connection whose far end is gone
+           without closing it (cable pulled, bridge powered off) gives no I/O error, only timeouts, so
+           after NET_NO_DATA_LIMIT of them, with nothing received for NET_NO_DATA_SECS, the port is
+           closed as lost (and reopened later); returns True then.'''
+        ser = self.serial
+        now = monotonic()
+        if data:
+            ser.rh_no_data_count = 0
+            ser.rh_last_data_time = now
+            return False
+        ser.rh_no_data_count = getattr(ser, 'rh_no_data_count', 0) + 1
+        # both a run of empty reads and a quiet time, so that a node that just doesn't answer
+        # one command (its retries) is not taken for a lost connection
+        if ser.rh_no_data_count < NET_NO_DATA_LIMIT or \
+                now - getattr(ser, 'rh_last_data_time', 0) < NET_NO_DATA_SECS:
+            return False
+        ser.rh_no_data_count = 0
+        self.handle_port_error(interface, 'no response from network node')
+        return True
 
     def handle_port_error(self, interface, err):
         '''Closes the serial port after an I/O error (logged once) so that it gets reopened later'''
@@ -97,8 +290,14 @@ class SerialNode(Node):
             ser.close()
         except Exception:
             pass
+        now = monotonic()
+        wait_secs = REOPEN_INTERVAL_SECS
+        if is_url_port(ser.port):
+            if now - getattr(ser, 'rh_reopened_time', -NET_STABLE_SECS) < NET_STABLE_SECS:
+                wait_secs = url_port.next_retry_delay(ser.rh_reopen_wait)  # keeps getting lost
+            ser.rh_reopen_wait = wait_secs
+        ser.rh_next_reopen_time = now + wait_secs
         ser.rh_reopen_pending = True
-        ser.rh_next_reopen_time = monotonic() + REOPEN_INTERVAL_SECS
 
     #
     # Serial Common Functions
@@ -108,7 +307,7 @@ class SerialNode(Node):
         '''
         Read serial data given command, and data size.
         '''
-        with node_io_rlock_obj:  # only allow one greenlet at a time
+        with self.io_lock:  # only allow one greenlet at a time
             self.inc_read_block_count(interface)
             success = False
             retry_count = 0
@@ -126,6 +325,8 @@ class SerialNode(Node):
                     self.serial.write(bytearray([command]))
                     data = bytearray(self.serial.read(size + 1))
                     self.io_response = monotonic()
+                    if interface and is_url_port(self.serial.port) and self._url_port_silent(interface, data):
+                        break  # network port closed as lost; it is reopened once the node answers again
                     if validate_checksum(data):
                         if len(data) == size + 1:
                             success = True
@@ -177,7 +378,7 @@ class SerialNode(Node):
         '''
         Write serial data given command, and data.
         '''
-        with node_io_rlock_obj:  # only allow one greenlet at a time
+        with self.io_lock:  # only allow one greenlet at a time
             if interface:
                 interface.inc_intf_write_block_count()
             success = False
@@ -211,6 +412,44 @@ class SerialNode(Node):
                     if retry_count > MAX_RETRY_COUNT:  # error persists (e.g. USB node unplugged); close port and reopen later
                         self.handle_port_error(interface, err)
             return success
+
+    def send_text_command(self, interface, line_str, timeout_secs=TEXT_COMMAND_TIMEOUT_SECS, reply_match=None):
+        '''Sends a text command line (as accepted between binary commands by node modules such as Widscan58)
+           and returns the reply line (without its line ending), or None if no reply was received; if
+           'reply_match' is given, returns it once it is found anywhere in the received data (as among binary
+           data streamed by the module), or None if not found'''
+        with self.io_lock:  # only allow one greenlet at a time
+            if not self.port_available(interface):
+                return None
+            try:
+                self.serial.flushInput()
+                self.serial.write((line_str + '\n').encode('ascii'))
+                reply_data = bytearray()
+                deadline = monotonic() + timeout_secs
+                while monotonic() < deadline and (reply_match or len(reply_data) < TEXT_REPLY_MAX_BYTES):
+                    reply_data.extend(self.serial.read(max(self.serial.in_waiting, 1)))
+                    if reply_match:
+                        if reply_match.encode('ascii') in reply_data:
+                            return reply_match
+                        del reply_data[:-len(reply_match)]  # (keep only what may start a match)
+                        continue
+                    end_pos = reply_data.find(b'\n')
+                    if end_pos >= 0:
+                        return reply_data[:end_pos].decode('utf-8', 'replace').rstrip('\r')
+                self.node_log(interface, "No reply to text command '{}' on port {}".format(line_str, self.serial.port))
+            except SERIAL_PORT_ERRORS as err:
+                self.node_log(interface, "Error sending text command '{}' on port {}: {}".format(line_str, self.serial.port, err))
+            return None
+
+    def set_restarted(self, ready_secs=BOOTLOADER_CHILL_TIME):
+        '''Marks the node processor on the serial port as restarted (as by a reboot command): the port is not used
+           for the given time, and then the node settings are restored (as after a reconnect)'''
+        with self.io_lock:
+            ser = self.serial
+            ser.rh_ready_time = monotonic() + ready_secs
+            ser.rh_reopen_count = getattr(ser, 'rh_reopen_count', 0) + 1  # tells interface to restore node settings
+            if self.multi_curnode_index_holder:
+                self.multi_curnode_index_holder[0] = -1  # current multi-node index on processor is unknown
 
     def check_set_multi_node_index(self, interface):
         # check if need to set different node index on multi-node processor and set if needed
@@ -330,37 +569,58 @@ def discover(idxOffset, config, isS32BPillFlag=False, *args, ports=None, **kwarg
         node_serial_obj = None
         for index, comm in enumerate(config_ser_ports):
             try:
+                # network node ("socket://host:port"): nothing resets it on connect, and the baud rate means nothing
+                url_flag = is_url_port(comm)
+                if url_flag and not url_port.url_port_address(comm):
+                    logger.log(fail_log_level, "Unsupported port URL '{}' (use 'socket://host:port')".format(comm))
+                    continue
                 # if serial port is USB type then don't treat as S32_BPill (may need bootloader chill-time delay)
                 s32_port_flag = isS32BPillFlag if not (isinstance(comm, str) and "USB" in comm.upper()) else False
+                no_chill_flag = s32_port_flag or url_flag
                 # if not S32_BPill then reverse list (try 115200 baud first as that is likely the baud rate to use)
-                baud_rates_list = SERIAL_BAUD_RATES if s32_port_flag else SERIAL_BAUD_RATES[::-1]
+                if url_flag:
+                    baud_rates_list = SERIAL_BAUD_RATES[-1:]
+                else:
+                    baud_rates_list = SERIAL_BAUD_RATES if s32_port_flag else SERIAL_BAUD_RATES[::-1]
+                # native USB port of ESP32 ignores baud rate; try twice, so an ESP32 without timer firmware fails quickly
+                esp32_usb_flag = (not s32_port_flag) and (not url_flag) and is_espressif_usb_port(comm)
+                if esp32_usb_flag:
+                    baud_rates_list = baud_rates_list[:1]
+                elif not no_chill_flag:
+                    baud_rates_list = baud_rates_list * 2  # alternates baud rates, two attempts per pass
                 rev_val = None
                 baud_idx = 0
+                probe_deadline = (monotonic() + PROBE_TIME_LIMIT_SECS) if (ports is not None and not url_flag) else None
                 while (not rev_val) and baud_idx < len(baud_rates_list):
-                    attempt_delay_secs = 0.0625
+                    attempt_delay_secs = 0.0625 if (s32_port_flag and not url_flag) else 0.25  # (0.25 gives two attempts)
                     # if opening port fails then do retries; with exponential delay, but less than 1 second
                     while (not rev_val) and attempt_delay_secs < 0.9:
+                        if probe_deadline is not None and monotonic() >= probe_deadline:
+                            raise serial.SerialException("no node found within {:.0f} seconds".format(PROBE_TIME_LIMIT_SECS))
                         attempt_delay_secs *= 2
                         logger.debug("Attempting connection to serial node at {}, {} baud".\
                                      format(comm, baud_rates_list[baud_idx]))
-                        node_serial_obj = serial.Serial(port=None, baudrate=baud_rates_list[baud_idx], timeout=0.25, \
-                                                        write_timeout=SERIAL_WRITE_TIMEOUT_SECS)
-                        node_serial_obj.setDTR(0)  # clear in case line is tied to node-processor reset
-                        node_serial_obj.setRTS(0)
-                        node_serial_obj.setPort(comm)
-                        if ports is not None:  # port added at runtime; open without blocking the server
+                        node_serial_obj = new_port_obj(comm, baud_rates_list[baud_idx], probe_deadline)
+                        if ports is not None or url_flag:  # port added at runtime; open without blocking the server
                             open_serial_port(node_serial_obj)  # open port (now that DTR is configured for no change)
                         else:
                             node_serial_obj.open()  # open port (now that DTR is configured for no change)
-                        node_serial_obj.rh_reopen_delay_secs = REOPEN_S32_DELAY_SECS if s32_port_flag else BOOTLOADER_CHILL_TIME
-                        if (not s32_port_flag) and attempt_delay_secs < BOOTLOADER_CHILL_TIME:
+                        node_serial_obj.rh_reopen_delay_secs = REOPEN_S32_DELAY_SECS if no_chill_flag else BOOTLOADER_CHILL_TIME
+                        if (not no_chill_flag) and attempt_delay_secs < BOOTLOADER_CHILL_TIME:
                             logger.debug("Delaying {} secs before attempting connection to serial node (bootloader)".format(BOOTLOADER_CHILL_TIME))
                             gevent.sleep(BOOTLOADER_CHILL_TIME)  # delay needed for ESP32/Arduino boot
                         else:
                             logger.debug("Delaying {} secs before attempting connection to serial node".format(attempt_delay_secs))
                             gevent.sleep(attempt_delay_secs)
                         node = SerialNode(index+idxOffset, node_serial_obj)
+                        if probe_deadline is not None:
+                            node.io_lock = gevent.lock.RLock()  # (doesn't hold up the other nodes)
                         node_serial_obj.flushInput()  # clear any messages that came in during delay
+                        # for a network port check first (without the node I/O lock) that a node answers
+                        if url_flag and not url_port.open_port_answers(node_serial_obj):
+                            node_serial_obj.close()
+                            node_serial_obj = None
+                            continue
                         multi_count = 1
                         try:               # handle serial multi-node processor
                             # read NODE_API_LEVEL and verification value:
@@ -379,12 +639,28 @@ def discover(idxOffset, config, isS32BPillFlag=False, *args, ports=None, **kwarg
                         except Exception:
                             multi_count = 1
                             logger.log(fail_log_level, 'Error fetching READ_MULTINODE_COUNT for serial node', exc_info=True)
+                        if getattr(node_serial_obj, 'rh_stuck', False):
+                            raise serial.SerialException("port is not responding")
+                        # a response must have the verification value, and at API level 34 or later also a readable firmware version
+                        if rev_val and (rev_val >> 8) != 0x25:
+                            logger.debug("Response at {}, {} baud is not from a node (revision code 0x{:04X})".\
+                                         format(comm, baud_rates_list[baud_idx], rev_val))
+                            rev_val = None
+                        if rev_val and (rev_val & 0xFF) >= 34:
+                            node.read_firmware_version(logging.DEBUG)
+                            if not node.firmware_version_str:
+                                logger.debug("Response at {}, {} baud is not from a node (no readable firmware version)".\
+                                             format(comm, baud_rates_list[baud_idx]))
+                                rev_val = None
                         if (not rev_val) and node_serial_obj:
                             node_serial_obj.close()
                             node_serial_obj = None
                     if (not rev_val):  # if connection attempt failed then retry with alternate baud rate
                         baud_idx += 1
                 if rev_val:
+                    if probe_deadline is not None:
+                        node_serial_obj.end_probe()
+                        node.io_lock = node_io_rlock_obj
                     node_serial_obj.write_timeout = None  # write timeout only while probing for a node
                     api_level = rev_val & 0xFF
                     node.api_level = api_level
@@ -394,7 +670,8 @@ def discover(idxOffset, config, isS32BPillFlag=False, *args, ports=None, **kwarg
                     ftyp_log_str = ''
                     ftim_log_str = ''
                     if api_level >= 34:  # read firmware version and build timestamp strings
-                        node.read_firmware_version(fail_log_level)
+                        if not node.firmware_version_str:
+                            node.read_firmware_version(fail_log_level)
                         if node.firmware_version_str:
                             node_version_str = node.firmware_version_str
                             fver_log_str = ", fw_version=" + node.firmware_version_str
@@ -445,7 +722,16 @@ def discover(idxOffset, config, isS32BPillFlag=False, *args, ports=None, **kwarg
                             slots_str += ' ' + str(node.multi_node_slot_index+1)
                         logger.info("Receiver modules found at slot positions: " + slots_str)
                 else:
-                    logger.log(fail_log_level, 'Unable to fetch revision code for serial node at "{0}"'.format(comm))
-            except IOError as ex:
-                logger.log(fail_log_level, "Error initializing configured serial node '{}':  {}".format(comm, ex))
+                    logger.warning('Unable to fetch revision code for serial node at "{0}"'.format(comm))
+            except SERIAL_PORT_ERRORS + (ValueError,) as ex:  # (includes termios.error, as when a USB device goes away while probed)
+                # a missing port is logged as a warning, unless it is the port of the S32_BPill
+                missing_flag = is_url_port(comm) or not ((isS32BPillFlag and is_onboard_uart_port(comm)) or port_present(comm))
+                logger.log((logging.WARNING if missing_flag else fail_log_level), \
+                           "Error initializing configured serial node '{}':  {}".format(comm, ex))
+                if node_serial_obj and not any(getattr(node, 'serial', None) is node_serial_obj for node in nodes):
+                    try:
+                        node_serial_obj.close()
+                    except Exception:
+                        pass
+                    node_serial_obj = None
     return nodes

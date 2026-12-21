@@ -127,6 +127,20 @@ class BaseHardwareInterface(object):
             # get and process history data (except when race is over)
             pn_history.addTo(readtime, node.history_values, node.history_times, self)
 
+        if getattr(node, 'history_gap_flag', False):  # waiting for data after the node's connection was lost
+            settle_time = getattr(node, 'history_gap_settle_time', None)  # set when node settings are restored
+            if settle_time is not None and readtime >= settle_time:
+                node.history_gap_flag = False
+                self.add_history_gap_entry(node, node.current_rssi, readtime)
+
+    def add_history_gap_entry(self, node, rssi_val, entry_time):
+        '''Adds an RSSI history entry at one end of a time with no data from the node (connection lost),
+           so that the history does not join the readings on either side of it'''
+        if self.race_status != BaseHardwareInterface.RACE_STATUS_DONE and \
+                (not node.history_times or entry_time > node.history_times[-1]):
+            node.history_values.append(rssi_val)
+            node.history_times.append(entry_time)
+
     def process_crossings(self, cross_list):
         if len(cross_list) > 0:
             for node in cross_list:
@@ -220,10 +234,10 @@ class BaseHardwareInterface(object):
                 new_freq = node.frequency + node.scan_interval
                 if new_freq < node.min_scan_frequency or new_freq > node.max_scan_frequency:
                     new_freq = node.min_scan_frequency
-                    node.scan_interval /= node.scan_zoom
+                    node.scan_interval //= node.scan_zoom
                     if node.scan_interval < node.min_scan_interval:
                         node.scan_interval = node.max_scan_interval
-                self.set_frequency(i, new_freq)
+                self.set_frequency(i, int(new_freq))
         return json
 
     def get_calibration_threshold_json(self):

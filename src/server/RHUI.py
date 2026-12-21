@@ -246,6 +246,8 @@ class RHUI():
 
     # UI Panels
     def register_ui_panel(self, name, label, page, order=None, open = False,):
+        if order == 0:  # (the default before panel order was supported) goes after the page's own panels
+            order = None
         for idx, panel in enumerate(self._ui_panels):
             if panel.name == name:
                 self._ui_panels[idx] = UIPanel(name, label, page, order, open)
@@ -2284,9 +2286,9 @@ class RHUI():
         ''' Emits restart-not-required message to all clients '''
         self._socket.emit('restart_not_required')
 
-    def emit_refresh_page(self, **params):
-        ''' Emits refresh-page message '''
-        self._socket.emit('refresh_page')
+    def emit_refresh_page(self, skip_sid=None, **params):
+        ''' Emits refresh-page message (not to the client with the given session id, if any) '''
+        self._socket.emit('refresh_page', skip_sid=skip_sid)
 
     def emit_server_restarting(self, **params):
         ''' Emits server_restarting message '''

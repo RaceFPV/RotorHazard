@@ -39,7 +39,7 @@ For the [RotorHazard PCB 1.2 board](../resources/PCB/README.md) use the LED OUT 
 
 See [WS2812b LED Support](Software%20Setup.md#ws2812b-led-support) under [doc/Software Setup.md](Software%20Setup.md).
 
-For direct wiring to the Pi: The pins in the green box is what were already used by the timer. The pins in the red box is where you connect the signal and ground from the ws2812b LEDs.  The LEDs will require a separate power source.
+For direct wiring to the Pi: The pins in the green box are those already used by the timer. The pins in the red box are where you connect the signal and ground from the ws2812b LEDs.  The LEDs will require a separate power source.
 
 ![led wiring](img/GPIO.jpg)
 
@@ -53,6 +53,8 @@ Multiple RotorHazard timers may be connected together (i.e., for split timing an
 
 See Also:<br/>
 [doc/USB Nodes.md](USB%20Nodes.md)<br/>
+[doc/ESP32-C5 Nodes.md](ESP32-C5%20Nodes.md)<br/>
+[doc/Network Nodes.md](Network%20Nodes.md)<br/>
 [doc/Software Setup.md](Software%20Setup.md)<br/>
 [doc/User Guide.md](User%20Guide.md)<br/>
 [Build Resources (PCB, etc) &#10132;&#xFE0E;](https://github.com/RotorHazard/RotorHazard/tree/main/resources/README.md)
