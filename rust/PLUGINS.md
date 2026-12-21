@@ -1,22 +1,10 @@
 # Plugins — quick start
 
-Plugins are Python. `rh-server` runs them in a small bridge process that is
-built into the binary, so the only thing you install is Python itself.
+Plugins are Python. Official `rh-server` releases carry a private Python runtime
+(CPython 3.12 with `python-socketio`) inside the binary, so there is nothing to
+install: plugins work out of the box.
 
-## 1. Install Python and the one required package
-
-Python 3 must be on the same machine as the server, with the
-`python-socketio` package:
-
-| Platform | Command |
-|---|---|
-| Linux, macOS, Raspberry Pi | `python3 -m pip install python-socketio` |
-| Windows | `python -m pip install python-socketio` |
-
-That is the whole host requirement. If a plugin's own documentation lists
-extra Python packages, install those into the same Python.
-
-## 2. Put the plugin in the data directory
+## 1. Put the plugin in the data directory
 
 **From the UI:** open **Settings → Plugins → Community Plugins** and install it
 there. The server downloads it into `<data dir>/plugins/`.
@@ -33,12 +21,14 @@ The data directory is the one the server prints on its first log line. It is
 `~/rh-data` unless you point it elsewhere (`RH_DATA_DIR`, `datapath.ini`, or a
 `data/` folder next to the binary).
 
-## 3. Restart the server
+## 2. Restart the server
 
 Plugins load at startup. On start the server writes the bridge into
-`<data dir>/plugin-bridge/` (kept in step with the binary — nothing to update
-by hand), starts it, and logs its output to `<data dir>/plugin-bridge.log`. If
-the bridge exits it is restarted, up to five times.
+`<data dir>/plugin-bridge/`, unpacks the bundled Python into
+`<data dir>/plugin-runtime/` the first time plugins are present, starts the
+bridge, and logs its output to `<data dir>/plugin-bridge.log`. If the bridge
+exits it is restarted, up to five times. The unpacked runtime takes about
+110 MB in the data directory.
 
 **Settings → Plugins** lists every installed plugin and whether it loaded. A
 plugin that raised while loading shows the error there (`Not loaded: ...`).
@@ -48,14 +38,32 @@ plugin that raised while loading shows the error there (`Not loaded: ...`).
 The Plugins page shows a banner naming the problem and the exact fix when the
 bridge cannot start:
 
-- *"…cannot import the 'socketio' module. Install it with: python3 -m pip
-  install python-socketio"* — run that command, then restart the server.
-- *"…no Python 3 interpreter was found…"* — install Python 3, run
-  `python3 -m pip install python-socketio`, then restart.
+- *"…cannot import the 'socketio' module…"* or *"…no Python 3 interpreter was
+  found…"* — this build carries no bundled runtime (see below). Install Python
+  3, run `python3 -m pip install python-socketio` (Windows:
+  `python -m pip install python-socketio`), then restart.
+- *"bundled Python runtime: …"* — the embedded runtime could not be unpacked
+  into the data directory; the message names the reason (disk space, a running
+  `python.exe` from the previous runtime on Windows, …).
 
 More detail is in `<data dir>/plugin-bridge.log` and in the server's own log.
+
+## Source builds (no bundled runtime)
+
+A build made without the runtime payload — a plain `cargo build` in a checkout
+that has no `rust/server/runtime/<target>.tar.gz` — falls back to a Python on
+the host, which then needs the `python-socketio` package:
+
+| Platform | Command |
+|---|---|
+| Linux, macOS, Raspberry Pi | `python3 -m pip install python-socketio` |
+| Windows | `python -m pip install python-socketio` |
+
+Build the payload with `rust/tools/build-runtime-bundle.sh <target> <platform>`
+and the next `cargo build` embeds it.
 
 ## Turning it off
 
 Set `RH_PLUGIN_BRIDGE=0` to disable the bridge, or simply keep the `plugins/`
-folder empty. Plugins run out-of-process and never affect race timing.
+folder empty (the runtime is only unpacked when plugins are present). Plugins
+run out-of-process and never affect race timing.

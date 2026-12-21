@@ -21,11 +21,10 @@ as part of the RotorHazard project.
   (secondary-timer) support, Linux sensors.
 - Hardware: serial RH nodes (STM32/ESP32), runtime USB hot-plug, node
   firmware updates (AN3155 bootloader), mock nodes with simulated RSSI.
-- Plugins: the Python plugin ecosystem runs through an embedded bridge.
-  Install Python 3 and `python-socketio` on the host, drop plugins into
-  `<data dir>/plugins/` (or install from Settings -> Plugins) — see
-  `rust/PLUGINS.md`. Bundled LED strip effects, Linux sensors, and
-  cluster/VRx frameworks are ported natively.
+- Plugins: the Python plugin ecosystem runs through an embedded bridge and a
+  bundled Python runtime — drop plugins into `<data dir>/plugins/` (or
+  install from Settings -> Plugins); see `rust/PLUGINS.md`. Bundled LED strip
+  effects, Linux sensors, and cluster/VRx frameworks are ported natively.
 
 ## Building
 

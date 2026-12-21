@@ -146,29 +146,41 @@ fn prune_empty_dirs(root: &Path) {
 }
 
 /// A Python that can load the bridge's only third-party dependency.
-fn find_python() -> Option<String> {
-    let candidates: &[&str] = if cfg!(windows) {
-        &["python", "python3", "py"]
+///
+/// The bundled runtime (when this binary carries one and it unpacked) is tried
+/// first: it is the pinned interpreter with python-socketio already inside, so
+/// it must win over whatever `python3` the host happens to have.
+fn find_python(data_dir: &str) -> Option<String> {
+    let runtime = crate::plugin_runtime::python_path(data_dir)
+        .map(|path| path.to_string_lossy().to_string());
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(path) = &runtime {
+        candidates.push(path.clone());
+    }
+    if cfg!(windows) {
+        candidates.extend(["python", "python3", "py"].iter().map(|s| s.to_string()));
     } else {
-        &["python3", "python"]
-    };
+        candidates.extend(["python3", "python"].iter().map(|s| s.to_string()));
+    }
     let mut found = None;
     let mut without_socketio: Option<(String, String)> = None;
-    for candidate in candidates {
+    for candidate in &candidates {
         let Some((version, has_socketio)) = probe_python(candidate) else {
             continue;
         };
         if has_socketio && found.is_none() {
+            let from_runtime = runtime.as_deref() == Some(candidate.as_str());
             set_status(|s| {
-                s.python = Some((*candidate).to_string());
+                s.python = Some(candidate.clone());
                 s.python_version = Some(version.clone());
                 s.has_socketio = true;
+                s.runtime_python = if from_runtime { runtime.clone() } else { None };
             });
-            found = Some((*candidate).to_string());
+            found = Some(candidate.clone());
             break;
         }
         if without_socketio.is_none() {
-            without_socketio = Some(((*candidate).to_string(), version));
+            without_socketio = Some((candidate.clone(), version));
         }
     }
     if found.is_none() {
@@ -228,7 +240,21 @@ pub fn autostart(data_dir: &str, http_port: u16) {
         }
     };
 
-    let Some(python) = find_python() else {
+    // Bundled Python runtime: unpack it once when plugins need it. A failure is
+    // not fatal - a system Python can still run the bridge - but it is named in
+    // the problem text when nothing else works.
+    let mut runtime_problem: Option<String> = None;
+    set_status(|s| s.runtime_embedded = crate::plugin_runtime::embedded());
+    match crate::plugin_runtime::materialise(data_dir) {
+        Ok(Some(python)) => tracing::info!("plugin runtime: bundled Python at {}", python.display()),
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!("plugin runtime: {}", err);
+            runtime_problem = Some(err);
+        }
+    }
+
+    let Some(python) = find_python(data_dir) else {
         let problem = match status().python {
             Some(name) => format!(
                 "{} plugin(s) installed, but {} cannot import the 'socketio' module. \
@@ -237,11 +263,17 @@ pub fn autostart(data_dir: &str, http_port: u16) {
                 name,
                 name
             ),
-            None => format!(
-                "{} plugin(s) installed, but no Python 3 interpreter was found. \
-                 Install Python 3 and then run: python3 -m pip install python-socketio",
-                plugins.len()
-            ),
+            None => {
+                let base = format!(
+                    "{} plugin(s) installed, but no Python 3 interpreter was found. \
+                     Install Python 3 and then run: python3 -m pip install python-socketio",
+                    plugins.len()
+                );
+                match runtime_problem {
+                    Some(err) => format!("{} (bundled Python runtime: {})", base, err),
+                    None => base,
+                }
+            }
         };
         set_status(|s| s.problem = Some(problem.clone()));
         tracing::warn!("plugin bridge: {}", problem);
@@ -344,6 +376,10 @@ pub struct BridgeStatus {
     pub python_version: Option<String>,
     /// Whether that interpreter can `import socketio`.
     pub has_socketio: bool,
+    /// Whether this binary carries an embedded Python runtime.
+    pub runtime_embedded: bool,
+    /// The bundled runtime's interpreter, when it is the one being used.
+    pub runtime_python: Option<String>,
     /// Whether this run started the bridge.
     pub started: bool,
     /// Whether the bridge child process is alive right now.
@@ -489,6 +525,8 @@ pub fn plugin_list_payload(
             "python": status.python,
             "python_version": status.python_version,
             "has_socketio": status.has_socketio,
+            "runtime_embedded": status.runtime_embedded,
+            "runtime_python": status.runtime_python,
             "started": status.started,
             "running": status.running,
             "plugins_dir": status.plugins_dir,
@@ -796,6 +834,29 @@ mod tests {
         let found = plugin_dirs(&dir.join("plugins"));
         assert_eq!(found.len(), 1);
         assert!(found[0].ends_with("real"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The bundled runtime is pinned and has socketio in it, so it must be the
+    /// interpreter chosen even when the host has a python3 of its own.
+    #[cfg(unix)]
+    #[test]
+    fn the_bundled_runtime_wins_over_system_python() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("runtime-prefers");
+        let root = dir.to_str().unwrap();
+        let script = dir.join("plugin-runtime/python/bin/python3");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        // probe_python asks for the version, then whether socketio imports.
+        fs::write(&script, "#!/bin/sh\nprintf '3.12.16\\nyes\\n'\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let found = find_python(root).expect("the bundled interpreter is found");
+        assert_eq!(found, script.to_string_lossy());
+        let status = status();
+        assert_eq!(status.python_version.as_deref(), Some("3.12.16"));
+        assert!(status.has_socketio);
+        assert_eq!(status.runtime_python.as_deref(), Some(found.as_str()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

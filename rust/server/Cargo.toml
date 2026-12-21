@@ -26,5 +26,9 @@ minijinja = { version = "2", features = ["urlencode", "json"] }
 ureq = "3.5.2"
 zip = "2"
 sha2 = "0.10"
+# the embedded Python runtime payload is a .tar.gz (pure-Rust backends, so
+# the aarch64 cross-build needs no C toolchain for them)
+flate2 = "1"
+tar = "0.4"
 
 [dev-dependencies]

@@ -305,6 +305,20 @@ http://127.0.0.1:<port> --plugins-dir <data_dir>/plugins`, logs to
 upgrading is still "replace one binary": no download, no bridge version to
 manage, no drift between server and bridge. `RH_PLUGIN_BRIDGE=0` disables it.
 
+**The Python runtime is embedded too (release builds).** `build.rs` embeds
+`rust/server/runtime/<target>.tar.gz` when it exists: a pinned
+python-build-standalone CPython 3.12.16 with `python-socketio` + its transports
+(`requests`, `websocket-client`), built per target by
+`rust/tools/build-runtime-bundle.sh` in the release workflow's `runtime` job
+(pinned URL + sha256 in the script). `plugin_runtime::materialise()` unpacks it
+once into `<data_dir>/plugin-runtime/` (its own `.revision` marker, same
+rewrite-once rule as the bridge; ~107 MB extracted) and its interpreter is the
+first `find_python()` candidate, so a release binary needs no Python on the
+host at all. The tarball is gitignored: a dev build or `cargo test` embeds
+nothing (binary stays ~35 MB) and falls back to a system Python exactly as
+before. A release binary is ~65-67 MB on Linux; adding a Python version is a
+version bump + checksum bump in the script and a release-notes line.
+
 The data directory belongs to the user — after an upgrade from the Python server
 it already holds their `config.json`, `database.db` and `plugins/`. The bridge
 therefore lives in its own `plugin-bridge/` subdirectory and nothing else in the

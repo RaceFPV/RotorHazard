@@ -28,9 +28,43 @@ jobs:
     name: Test gate
     uses: ./.github/workflows/rust-ci.yml
 
+  runtime:
+    name: Python runtime bundle (${{ matrix.target }})
+    needs: gate
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            platform: manylinux2014_x86_64
+          - target: aarch64-unknown-linux-gnu
+            platform: manylinux2014_aarch64
+          - target: x86_64-pc-windows-msvc
+            platform: win_amd64
+          - target: aarch64-apple-darwin
+            platform: macosx_11_0_arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Python (pip, to download the bridge's wheels)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build runtime bundle
+        run: bash rust/tools/build-runtime-bundle.sh "${{ matrix.target }}" "${{ matrix.platform }}"
+
+      - name: Upload runtime bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: rh-python-runtime-${{ matrix.target }}
+          path: rust/server/runtime/${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
   bundle:
     name: Bundle (x86_64)
-    needs: gate
+    needs: [gate, runtime]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +85,12 @@ jobs:
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev
 
+      - name: Download Python runtime bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: rh-python-runtime-x86_64-unknown-linux-gnu
+          path: rust/server/runtime
+
       - name: Build release binary
         run: ./rust/build-release.sh
 
@@ -63,7 +103,7 @@ jobs:
 
   bundle-aarch64:
     name: Bundle (aarch64 / Raspberry Pi)
-    needs: gate
+    needs: [gate, runtime]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,6 +152,12 @@ jobs:
           key: ${{ runner.os }}-cargo-aarch64-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-aarch64-
 
+      - name: Download Python runtime bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: rh-python-runtime-aarch64-unknown-linux-gnu
+          path: rust/server/runtime
+
       - name: Build aarch64 binary
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
@@ -131,7 +177,7 @@ jobs:
 
   bundle-windows:
     name: Bundle (Windows x64)
-    needs: gate
+    needs: [gate, runtime]
     runs-on: ${{ fromJSON(vars.WIN_RUNNER || '"windows-latest"') }}
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +194,12 @@ jobs:
             rust/target
           key: ${{ runner.os }}-cargo-bundle-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-bundle-
+
+      - name: Download Python runtime bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: rh-python-runtime-x86_64-pc-windows-msvc
+          path: rust/server/runtime
 
       - name: Build
         env:
@@ -170,7 +222,7 @@ jobs:
 
   bundle-macos:
     name: Bundle (macOS arm64 / Apple Silicon)
-    needs: gate
+    needs: [gate, runtime]
     runs-on: ${{ fromJSON(vars.MAC_RUNNER || '"macos-latest"') }}
     steps:
       - uses: actions/checkout@v4
@@ -187,6 +239,12 @@ jobs:
             rust/target
           key: ${{ runner.os }}-cargo-bundle-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-bundle-
+
+      - name: Download Python runtime bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: rh-python-runtime-aarch64-apple-darwin
+          path: rust/server/runtime
 
       - name: Build
         env:

@@ -1,1 +1,4 @@
 /target
+# Python runtime bundles are build inputs (built by
+# rust/tools/build-runtime-bundle.sh), never committed.
+/runtime

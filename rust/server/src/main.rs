@@ -26,6 +26,7 @@ mod mock;
 mod vrx;
 mod pages;
 mod pluginrpc;
+mod plugin_runtime;
 mod plugin_support;
 mod pluginrepo;
 mod plugininstall;
