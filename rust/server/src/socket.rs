@@ -3317,9 +3317,33 @@ fn register_export_import_handlers(socket: SocketRef, _state: SharedState) {
             state.actions_engine.load(&state.data_dir);
             if section == "GENERAL" && key == "MOCK_NODE_SIGNAL" {
                 if let Some(v) = value.as_str() {
-                    let mut holder = state.mock_provider.lock().unwrap();
+                    // Switching provider clears each seat's RSSI and ends any
+                    // crossing in progress (MockInterface.clear_node_outputs).
+                    // Without this the last simulated reading stays frozen in
+                    // the heartbeat forever, because the NoSignal provider
+                    // never touches the mock state on read.
+                    let racing = state.race.lock().unwrap().race_status == RACE_STATUS_RACING;
+                    let now = monotonic();
+                    let ended: Vec<usize> = {
+                        let mut holder = state.mock_provider.lock().unwrap();
+                        *holder = (v.to_string(), crate::mock::provider_from_setting(v));
+                        let mut mock = state.mock.lock().unwrap();
+                        let mut ended = Vec::new();
+                        for (idx, node) in mock.iter_mut().enumerate() {
+                            node.current_rssi = 0;
+                            if node.crossing_flag {
+                                node.crossing_flag = false;
+                                if racing {
+                                    ended.push(idx);
+                                }
+                            }
+                        }
+                        ended
+                    };
                     tracing::info!("Mock signal '{}' active", v);
-                    *holder = (v.to_string(), crate::mock::provider_from_setting(v));
+                    for idx in ended {
+                        crate::race::register_lap_at(&state, idx, now);
+                    }
                 }
             }
             tracing::info!("config set: {}.{} = {}", section, key, value);

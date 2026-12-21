@@ -27,6 +27,12 @@ const KNOWN_GAPS: &[(&str, &str)] = &[
     // sensor-split path (split timing is a whole subsystem the Python timer
     // gets from its node interface), so there is no split event to announce.
     ("phonetic_split_call", "split timing is not implemented in the Rust timer"),
+    // Upstream emits this when a lost node port comes back
+    // (server.py check_lost_serial_ports). The Rust timer has no lost-port
+    // detection: hardware.rs reopens a port after read failures but keeps no
+    // lost set and warns nobody, so there is no reconnect to announce. See
+    // rust/UPSTREAM-PORT-GAPS.md (2026-12-21, lost_ports row).
+    ("node_port_reconnected", "lost-port detection is not implemented in the Rust timer"),
 ];
 
 fn files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {

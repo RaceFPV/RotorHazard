@@ -318,6 +318,47 @@ pub fn setup_race_and_save(client: &SocketClient, observer: &SocketClient, num_p
     heat
 }
 
+// ---- UI panel ordering ----
+
+#[test]
+fn test_ui_panel_order_zero_becomes_null() {
+    // RHUI.register_ui_panel: an order of 0 is the pre-order-support default
+    // and becomes None so the panel goes after the page's own panels instead
+    // of sorting ahead. A registered panel is reachable via load_data "ui".
+    with_server(|_server, client, _| {
+        client.emit(
+            "rhapi_call",
+            &json!({
+                "object": "ui", "method": "register_panel",
+                "args": {
+                    "domain": "order_zero_panel",
+                    "name": "Order Zero",
+                    "location": "settings",
+                    "order": 0,
+                }
+            }),
+        );
+        std::thread::sleep(Duration::from_millis(600));
+
+        let payload = client.emit_and_wait(
+            "load_data",
+            &json!({"load_types": [{"type": "ui", "value": "settings"}]}),
+            "ui",
+            T,
+        );
+        let panels = payload["panels"].as_array().expect("panels array");
+        let panel = panels
+            .iter()
+            .find(|p| p["panel"]["name"].as_str() == Some("order_zero_panel"))
+            .unwrap_or_else(|| panic!("panel not registered: {}", payload));
+        assert!(
+            panel["panel"]["order"].is_null(),
+            "order 0 must become null (last), got {:?}",
+            panel["panel"]["order"]
+        );
+    });
+}
+
 // ---- New features (test_protocol_new_features.py) ----
 
 #[test]

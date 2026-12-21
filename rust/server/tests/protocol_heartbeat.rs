@@ -356,3 +356,59 @@ fn test_scan_step_floor_divides_on_wrap() {
     client.disconnect();
     server.stop();
 }
+
+/// Switching MOCK_NODE_SIGNAL must clear each seat's RSSI and end any crossing
+/// (MockInterface.clear_node_outputs / Evt signal-provider switch). Without
+/// the clear the last simulated reading stays frozen in the heartbeat forever,
+/// because the NoSignal provider never touches the mock state on read.
+#[test]
+fn test_mock_signal_change_clears_outputs() {
+    let mut server = spawn_simulated_server();
+    let mut client = SocketClient::connect(&server.base_url);
+    std::thread::sleep(Duration::from_millis(400));
+    client.drain();
+
+    // Wait for the simulated provider to drive any seat above zero.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut saw_nonzero = false;
+    while std::time::Instant::now() < deadline {
+        let hb = client.wait_for("heartbeat", Duration::from_secs(5));
+        let rssi = hb["current_rssi"].as_array().cloned().unwrap_or_default();
+        if rssi.iter().any(|v| v.as_i64().unwrap_or(0) != 0) {
+            saw_nonzero = true;
+            break;
+        }
+    }
+    assert!(saw_nonzero, "simulated provider never produced nonzero RSSI");
+
+    client.emit(
+        "set_config",
+        &json!({"section": "GENERAL", "key": "MOCK_NODE_SIGNAL", "value": "0"}),
+    );
+
+    // after switching to none every current_rssi is 0 and no crossing flag set
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let hb = client.wait_for("heartbeat", Duration::from_secs(5));
+        let rssi_ok = hb["current_rssi"]
+            .as_array()
+            .map(|arr| arr.iter().all(|v| v.as_i64().unwrap_or(-1) == 0))
+            .unwrap_or(false);
+        let cross_ok = hb["crossing_flag"]
+            .as_array()
+            .map(|arr| arr.iter().all(|v| !v.as_bool().unwrap_or(true)))
+            .unwrap_or(false);
+        if rssi_ok && cross_ok {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "outputs not cleared after switching to none: rssi={:?} cross={:?}",
+            hb["current_rssi"],
+            hb["crossing_flag"]
+        );
+    }
+
+    client.disconnect();
+    server.stop();
+}
