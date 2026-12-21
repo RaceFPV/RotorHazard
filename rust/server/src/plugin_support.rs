@@ -540,6 +540,10 @@ pub fn plugin_list_payload(
 mod tests {
     use super::*;
 
+    /// `status()` is process-global (one OnceLock for the whole binary), so the
+    /// tests that read or write it take this lock instead of racing each other.
+    static STATUS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "rh-bridge-{}-{}-{}",
@@ -842,6 +846,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_bundled_runtime_wins_over_system_python() {
+        let _status_guard = STATUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("runtime-prefers");
         let root = dir.to_str().unwrap();
@@ -865,6 +870,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_runtime_python_without_socketio_is_not_chosen() {
+        let _status_guard = STATUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("runtime-no-socketio");
         let root = dir.to_str().unwrap();
@@ -891,6 +897,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn plugin_list_payload_reports_the_runtime() {
+        let _status_guard = STATUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir("payload-runtime");
         let root = dir.to_str().unwrap();
@@ -918,6 +925,7 @@ mod tests {
     /// spent when something needs it.
     #[test]
     fn autostart_without_plugins_does_not_unpack_a_runtime() {
+        let _status_guard = STATUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("autostart-idle");
         let root = dir.to_str().unwrap();
         autostart(root, 1);
