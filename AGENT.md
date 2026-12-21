@@ -207,6 +207,12 @@ branch. If that pending branch no longer merges into `rust`, the run re-ports
 and force-refreshes it — the ref is a generated artifact, and a commit by
 anyone other than the sync identity is refused rather than overwritten.
 
+A merge conflict is only auto-resolved for files in `OURS_OWNED_PATHS`
+(default `README.md`, which the rust branch rewrote wholesale): the
+resolver keeps rust's copy — upstream's docs in the same merge still
+land — and logs the path. Every upstream README edit used to abort the
+whole sync; a conflict in any other file still aborts and resets.
+
 A port that produces no usable edits (`no_edits`, `parse_error`) FAILS the
 run rather than committing a green merge-only commit: silence is
 indistinguishable from a real sync in the history. `ACCEPT_NO_PORT=1`

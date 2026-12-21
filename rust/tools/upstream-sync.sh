@@ -35,6 +35,13 @@ LOG_PREFIX="[upstream-sync]"
 TRUSTED_CONTRIBUTORS="${TRUSTED_CONTRIBUTORS:-2Turbulent,Alessandro Fiorillo,Andrey Zhereshchin,Arnaud M,Bryce Gruber,Dan Vogel,David Just,Diez B. Roggisch,E Thomas,Eduardo,Glenn Pringle,Hazard Creative,HazardCreative,J Ro,Jens Hofmann,JosepBC,KennyVDSypt,Klaas Schoute,Klaus Michael,Licardo,Louis Hitchcock,Mark Hale,Master92,Nandox7,Paulo Jesus,RaceFPV,Ramon Hernandez Roldan,Rodrigo Cardenas,ScorpionTDL,Vigneswara Baarathi,Viki Baarathi,Vlad Kolotoff,bob9,callmeyagr,eedok,husky-koglhof,kestux75,mac@multiprotocol,pamjesus,pulquero,ryaniftron,skyfpv,szafranski,まっく まるちぷろとこる,ethomas997,i-am-grub,jrwrodgers,klaasnicolaas,rodcar125,LouisHitchcock,vkolotov}"
 MAX_OUTPUT_RATIO="${MAX_OUTPUT_RATIO:-20}"
 
+# Files the rust branch deliberately owns and rewrites. When upstream edits
+# one too, the merge conflict is resolved in favour of rust instead of
+# aborting the sync; a conflict anywhere else still aborts. README.md was
+# replaced by the port's own documentation (the Python source is kept as the
+# spec, not the front page), and every upstream README edit conflicts with it.
+OURS_OWNED_PATHS="${OURS_OWNED_PATHS:-README.md}"
+
 # The suite needs python-socketio, and its version matters: Linuxbrew's
 # python3 satisfies the import but breaks six tests, while the project venv
 # passes all 68. Prefer the venv when it exists locally; CI has none and
@@ -45,6 +52,56 @@ fi
 
 log() { echo "$LOG_PREFIX $*"; }
 die() { echo "$LOG_PREFIX ERROR: $*" >&2; exit 1; }
+
+# Merge upstream, resolving conflicts only in OURS_OWNED_PATHS.
+#
+# The rust branch owns these files outright, so keeping its copy loses nothing
+# upstream needs: everything else in the same merge still lands. A conflict
+# outside the list aborts, as before — this never silently picks a side for
+# code.
+merge_upstream() {
+    if git merge "$UPSTREAM_REMOTE/main" --no-edit --allow-unrelated-histories >/dev/null 2>&1; then
+        return 0
+    fi
+    local conflicted path allowed
+    conflicted=$(git diff --name-only --diff-filter=U 2>/dev/null || true)
+    if [ -z "$conflicted" ]; then
+        log "merge failed without a conflicted file"
+        git merge --abort 2>/dev/null || true
+        return 1
+    fi
+    allowed=" $(printf '%s' "$OURS_OWNED_PATHS" | tr '\n' ' ') "
+    while IFS= read -r path; do
+        [ -z "$path" ] && continue
+        case "$allowed" in
+            *" $path "*) ;;
+            *)
+                log "conflict outside OURS_OWNED_PATHS: $path — aborting"
+                git merge --abort 2>/dev/null || true
+                return 1
+                ;;
+        esac
+    done <<EOF
+$conflicted
+EOF
+    while IFS= read -r path; do
+        [ -z "$path" ] && continue
+        if ! git checkout --ours -- "$path"; then
+            log "could not take rust's copy of $path — aborting"
+            git merge --abort 2>/dev/null || true
+            return 1
+        fi
+        git add -- "$path"
+        log "resolved conflict — kept rust's copy of $path"
+    done <<EOF
+$conflicted
+EOF
+    if ! git commit --no-edit >/dev/null; then
+        git merge --abort 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
 
 # Where the validator writes the gaps the port declared, if any.
 export SYNC_GAPS_FILE="${SYNC_GAPS_FILE:-/tmp/sync-gaps.json}"
@@ -341,10 +398,7 @@ TESTS_DIFF=$(git diff "$LAST_SHA..$UPSTREAM_SHA" -- src/tests 2>/dev/null || tru
 if [ -z "$PY_DIFF" ]; then
     PRE_MERGE_SHA=$(git rev-parse HEAD)
     log "nothing translatable changed — merging upstream without a port"
-    git merge "$UPSTREAM_REMOTE/main" --no-edit --allow-unrelated-histories || {
-        git merge --abort 2>/dev/null || true
-        die "merge conflict — manual resolution required"
-    }
+    merge_upstream || die "merge conflict — manual resolution required"
     # Upstream test edits change what the suite expects, so the gates run even
     # when there is nothing to translate: otherwise a spec change merges
     # silently and the divergence surfaces at the next real port, far from its
@@ -379,10 +433,7 @@ EOF
 
 if [ "$ALL_TRUSTED" = "false" ]; then
     log "untrusted contributor — merging but NOT auto-porting"
-    git merge "$UPSTREAM_REMOTE/main" --no-edit --allow-unrelated-histories || {
-        git merge --abort 2>/dev/null || true
-        die "merge conflict — manual resolution required"
-    }
+    merge_upstream || die "merge conflict — manual resolution required"
     publish_merge "Upstream sync ($UPSTREAM_SHA): untrusted contributor, manual port needed"
     exit 0
 fi
@@ -427,11 +478,7 @@ fi
 PRE_MERGE_SHA=$(git rev-parse HEAD)
 
 log "merging..."
-git merge "$UPSTREAM_REMOTE/main" --no-edit --allow-unrelated-histories 2>/dev/null || {
-    log "merge conflict — aborting"
-    git merge --abort 2>/dev/null || true
-    die "merge conflict — manual resolution required"
-}
+merge_upstream || die "merge conflict — manual resolution required"
 log "merge clean"
 
 # --- LLM port ---
