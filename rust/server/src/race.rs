@@ -676,7 +676,7 @@ pub fn save_laps(state: &SharedState) -> bool {
                         "INSERT INTO saved_race_lap (race_id, pilotrace_id, node_index, pilot_id,
                                                      lap_time_stamp, lap_time, lap_time_formatted,
                                                      source, deleted, peak_rssi)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL)",
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                         rusqlite::params![
                             race_id,
                             pilotrace_id,
@@ -686,7 +686,8 @@ pub fn save_laps(state: &SharedState) -> bool {
                             lap.lap_time,
                             db::format_time_to_str(lap.lap_time),
                             lap.source,
-                            lap.deleted
+                            lap.deleted,
+                            lap.peak_rssi
                         ],
                     )
                     .unwrap();

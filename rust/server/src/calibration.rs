@@ -1427,6 +1427,11 @@ pub fn suggest_calibration_with_reason(
     } else {
         f64::INFINITY
     };
+    // the full, unclipped trace: laps that end after the race time are wired
+    // back in below, so the final lap (which the race clock stopped during) is
+    // not cut away with the rest of the trace past race_end
+    let all_values: Vec<i64> = values.to_vec();
+    let all_times: Vec<f64> = times.to_vec();
     let kept: Vec<(i64, f64)> = values
         .iter()
         .copied()
@@ -1537,10 +1542,26 @@ pub fn suggest_calibration_with_reason(
 
     match found {
         Some(f) => {
-            let cut = cut_bad_crossings(
+            let mut cut = cut_bad_crossings(
                 f, &values, &times, start_time, unlimited_time, race_time_sec, min_lap_ms,
                 min_lap_behavior, min_first_crossing_ms, lap_limit,
             );
+            // keep the laps that ended after the race time: the race clock can
+            // stop while the final pass is still being crossed, and cutting the
+            // trace at race_end would drop that lap from the suggestion
+            if all_times.last().map(|&t| t > race_end).unwrap_or(false) {
+                let after: Vec<CalLap> = compute_laps(
+                    &all_values, &all_times, start_time, cut.enter_at, cut.exit_at,
+                    unlimited_time, race_time_sec, min_lap_ms, min_lap_behavior,
+                    min_first_crossing_ms,
+                )
+                .into_iter()
+                .filter(|lap| lap.crossing_end > race_end)
+                .collect();
+                cut.laps.retain(|lap| !lap.open);
+                cut.laps.extend(after);
+                cut.lap_count = cut.laps.iter().filter(|l| !l.deleted).count();
+            }
             (
                 Some(CalibrationSuggestion {
                     enter_at: cut.enter_at,
@@ -2061,5 +2082,68 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 8, "expected at least 8 differential cases");
+    }
+
+    /// A race window that closes during the gap before the last pass must
+    /// still report that final lap: upstream appends the crossings whose end
+    /// lies past the race time (test_auto_adjust_keeps_final_lap).
+    #[test]
+    fn final_lap_after_race_time_is_kept() {
+        // Eight clean gate passes 10 s apart over a flat noise floor.
+        let mut values: Vec<i64> = Vec::new();
+        let mut times: Vec<f64> = Vec::new();
+        for i in 0..=800 {
+            let t = i as f64 * 0.1;
+            let mut v = 45i64;
+            for pass in 1..=8 {
+                let peak_t = pass as f64 * 10.0 - 5.0; // 5, 15, ..., 75 s
+                let dist = (t - peak_t).abs();
+                if dist < 2.0 {
+                    let bump = (65.0 * (1.0 - dist / 2.0)) as i64;
+                    v = v.max(45 + bump);
+                }
+            }
+            values.push(v);
+            times.push(t);
+        }
+
+        // sanity: the whole trace yields a gate suggestion
+        let (full, reason) = suggest_calibration_with_reason(
+            &values, &times, 0.0, true, 0.0, 10000.0, false, 0.0, 0,
+        );
+        let full = full.unwrap_or_else(|| {
+            panic!("unlimited trace found no suggestion: {:?}", reason)
+        });
+        assert!(
+            full.laps.iter().filter(|l| !l.deleted).count() >= 7,
+            "the trace should hold the clean passes: {:?}",
+            full.laps
+                .iter()
+                .map(|l| (l.lap_time_stamp.round() as i64, l.deleted))
+                .collect::<Vec<_>>()
+        );
+
+        // a 70 s race window closes after the 65 s pass but before the 75 s one
+        let (clipped, reason) = suggest_calibration_with_reason(
+            &values, &times, 0.0, false, 70.0, 10000.0, false, 0.0, 0,
+        );
+        let clipped = clipped.unwrap_or_else(|| {
+            panic!("clipped trace found no suggestion: {:?}", reason)
+        });
+        let last = clipped
+            .laps
+            .iter()
+            .filter(|l| !l.deleted)
+            .map(|l| l.lap_time_stamp / 1000.0)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (last - 75.0).abs() < 2.0,
+            "the final lap at ~75 s (after the 70 s race time) must be kept: {:?}",
+            clipped
+                .laps
+                .iter()
+                .map(|l| (l.lap_time_stamp.round() as i64, l.deleted, l.open))
+                .collect::<Vec<_>>()
+        );
     }
 }

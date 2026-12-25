@@ -33,6 +33,12 @@ const KNOWN_GAPS: &[(&str, &str)] = &[
     // lost set and warns nobody, so there is no reconnect to announce. See
     // rust/UPSTREAM-PORT-GAPS.md (2026-12-21, lost_ports row).
     ("node_port_reconnected", "lost-port detection is not implemented in the Rust timer"),
+    // Upstream added a Band Scanner subsystem (scanner.py BandScanner, 2026-12-24):
+    // it emits band_scan_data and band_scan_status to the band_scanner room. The
+    // Rust server has no scanner subsystem at all, so neither event is emitted.
+    // See rust/UPSTREAM-PORT-GAPS.md (up to a0d3507, band-scanner rows).
+    ("band_scan_data", "Band Scanner subsystem is not implemented in the Rust server"),
+    ("band_scan_status", "Band Scanner subsystem is not implemented in the Rust server"),
 ];
 
 fn files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {

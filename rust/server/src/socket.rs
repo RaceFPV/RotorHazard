@@ -1601,6 +1601,7 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
                 let stamp = lap.get("lap_time_stamp").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let source = lap.get("source").and_then(|v| v.as_i64()).unwrap_or(1);
                 let deleted = lap.get("deleted").and_then(|v| v.as_bool()).unwrap_or(false);
+                let peak = lap.get("peak_rssi").and_then(|v| v.as_i64());
                 let node_index: i64 = conn
                     .query_row(
                         "SELECT node_index FROM saved_pilot_race WHERE id = ?1",
@@ -1619,7 +1620,7 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
                     "INSERT INTO saved_race_lap (race_id, pilotrace_id, node_index, pilot_id,
                                                  lap_time_stamp, lap_time, lap_time_formatted,
                                                  source, deleted, peak_rssi)
-                     SELECT race_id, ?1, node_index, pilot_id, ?2, ?3, ?4, ?5, ?6, NULL
+                     SELECT race_id, ?1, node_index, pilot_id, ?2, ?3, ?4, ?5, ?6, ?7
                      FROM saved_pilot_race WHERE id = ?1",
                     rusqlite::params![
                         pilotrace_id,
@@ -1627,7 +1628,8 @@ fn register_race_handlers(socket: SocketRef, _state: SharedState) {
                         lap_time,
                         db::format_time_to_str(lap_time),
                         source,
-                        deleted
+                        deleted,
+                        peak
                     ],
                 )
                 .unwrap();
