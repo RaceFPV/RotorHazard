@@ -1304,3 +1304,97 @@ fn test_authed_page_gating() {
 
     server.stop();
 }
+
+/// 57152513 "Keep lap peak values when replacing current-race laps": the Run
+/// page popup / RHAPI laps_replace send a peak_rssi per lap, and the
+/// resave_laps path must keep the peaks on the rewritten saved laps.
+#[test]
+fn test_replace_laps_and_resave_keep_peaks() {
+    with_server(|_server, client, observer| {
+        setup_heat_with_pilots(client, 1);
+        client.emit("stage_race", &json!(null));
+        wait_race_status_any(client, observer, RACE_STATUS_RACING, LONG, false);
+        std::thread::sleep(Duration::from_millis(200));
+        client.drain();
+        observer.drain();
+
+        // a manual lap has no peak recorded
+        let laps = json!([
+            {"lap_time_stamp": 5000, "lap_time": 5000, "source": 1, "deleted": false, "peak_rssi": 141},
+            {"lap_time_stamp": 9000, "lap_time": 0, "source": 1, "deleted": true, "peak_rssi": 88},
+            {"lap_time_stamp": 20000, "lap_time": 15000, "source": 3, "deleted": false}
+        ]);
+        let resp = client.emit_and_wait(
+            "replace_current_laps",
+            &json!({"seat": 0, "laps": laps, "enter_at": 120, "exit_at": 115}),
+            "current_laps",
+            T,
+        );
+        assert_eq!(
+            resp["current"]["node_index"][0]["laps"].as_array().unwrap().len(),
+            3,
+            "replace_current_laps did not take the laps: {}",
+            resp
+        );
+
+        client.emit("stop_race", &json!(null));
+        wait_race_status_any(client, observer, RACE_STATUS_DONE, Duration::from_secs(20), true);
+        client.emit("save_laps", &json!(null));
+        SocketClient::wait_any([client, observer], "race_saved", Duration::from_secs(20));
+
+        let list = client.emit_and_wait(
+            "load_data",
+            &json!({"load_types": ["race_list"]}),
+            "race_list",
+            T,
+        );
+        let pilotrace_id = find_key(&list, "pilotrace_id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or_else(|| panic!("no pilotrace in race_list: {}", list));
+        let peaks = |details: &Value| -> Vec<Option<i64>> {
+            find_key(details, "laps")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .map(|lap| lap["peak_rssi"].as_i64())
+                .collect()
+        };
+
+        let saved = client.emit_and_wait(
+            "get_pilotrace",
+            &json!({"pilotrace_id": pilotrace_id}),
+            "race_details",
+            T,
+        );
+        assert_eq!(
+            peaks(&saved),
+            vec![Some(141), Some(88), None],
+            "saved laps lost their peaks: {}",
+            saved
+        );
+
+        // resave_laps (RHData.resave_pilotrun): rewritten laps keep their peaks
+        client.emit("resave_laps", &json!({
+            "heat_id": 0, "round_id": 0, "callsign": "test",
+            "pilotrace_id": pilotrace_id, "enter_at": 122, "exit_at": 117,
+            "laps": [
+                {"lap_time_stamp": 5000, "lap_time": 5000, "source": 1, "deleted": false, "peak_rssi": 99},
+                {"lap_time_stamp": 20000, "lap_time": 15000, "source": 3, "deleted": false}
+            ]
+        }));
+        std::thread::sleep(Duration::from_millis(700));
+        let resaved = client.emit_and_wait(
+            "get_pilotrace",
+            &json!({"pilotrace_id": pilotrace_id}),
+            "race_details",
+            T,
+        );
+        assert_eq!(
+            peaks(&resaved),
+            vec![Some(99), None],
+            "resave_laps dropped the peaks: {}",
+            resaved
+        );
+        assert_eq!(resaved["enter_at"].as_i64(), Some(122), "enter_at not updated: {}", resaved);
+    });
+}
