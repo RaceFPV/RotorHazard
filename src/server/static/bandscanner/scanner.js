@@ -1368,9 +1368,10 @@ const BAND_SCAN_TEXT = {
 };
 
 /* Sets up the page; 'text' has the translated text and 'local_freqs' the frequencies for scanning with a local port;
-   'socket' is null for the stand-alone page, which only scans with a local port; returns an object with
+   'socket' is null for the stand-alone page, which only scans with a local port; 'server_port' is the network port of the
+   server; returns an object with
    'stopLocalScan()' */
-function setupBandScanner(socket, text, local_freqs) {
+function setupBandScanner(socket, text, local_freqs, server_port = null) {
 	text = Object.assign({}, BAND_SCAN_TEXT, text);
 	const PEAK_STEADY_MS = 500;
 	const PEAK_LINGER_MS = 2000;  // time the peak text stays after there is no peak, unless a new one is shown
@@ -1379,6 +1380,7 @@ function setupBandScanner(socket, text, local_freqs) {
 	var local_scan = null;  // set while using a node on a local port
 	var local_type = 'node';
 	var local_type_known = false;  // true once a node on a local port was found
+	var local_scanner_mode = false;  // true if the sample mode can be selected for it
 	var source_key = null;
 	var history_key = null;  // source of the values in the history
 	var paused = false;
@@ -1728,7 +1730,7 @@ function setupBandScanner(socket, text, local_freqs) {
 		lowest_rssi = MAX_NOISE_RSSI;
 		tooltip.hide();
 		graph.setFreqs(shownItems().map(item => item[0]), names, status.type == 'esp32' ? 10 : 12,
-			status.type == 'esp32' && status.sample_mode != 'race', graphRange(), bands == 'L' ? 'L1' : 'R1',
+			status.scanner_mode && status.sample_mode != 'race', graphRange(), bands == 'L' ? 'L1' : 'R1',
 			{L: /^R\d/, R: /^L\d/}[bands]);  // (R1 and L8 are near the edge of the other band)
 	}
 
@@ -1754,9 +1756,9 @@ function setupBandScanner(socket, text, local_freqs) {
 			graph.clearPosition();
 		}
 		$('#scan_sample_mode').val(status.sample_mode);
-		// (there is only one way to scan with an RX5808 node)
-		$('#scan_sample_mode_select').toggle(status.type == 'esp32' || (!!status.local && !local_type_known));
-		const new_key = [status.type, status.source, status.sample_mode].join('|');
+		// (there is only one way to scan with a node that has no scanner mode)
+		$('#scan_sample_mode_select').toggle(status.scanner_mode || (!!status.local && !local_type_known));
+		const new_key = [status.type, status.source, status.sample_mode, status.scanner_mode].join('|');
 		if (new_key != source_key && !status.keep_graph) {
 			source_key = new_key;
 			noise_rssi = null;
@@ -1778,7 +1780,7 @@ function setupBandScanner(socket, text, local_freqs) {
 		select.val(status.selected);
 		$('#scan_node_select').toggle(status.type == 'node' && !status.mock_only && !status.local && status.nodes.length > 1);
 		let using = '';
-		if (status.local || status.type == 'esp32') {
+		if (status.local || status.type == 'esp32' || status.port) {
 			using = status.source;
 		} else if (status.mock_only) {
 			using = text.mock_nodes;
@@ -1833,7 +1835,7 @@ function setupBandScanner(socket, text, local_freqs) {
 	// shows that no local port is selected (on the stand-alone page)
 	function showNoLocalPort() {
 		showStatus({state: localSerial() ? 'no_local' : 'no_serial', type: local_type, freqs: local_freqs[local_type], nodes: [],
-			local: true, source: '', sample_mode: sample_mode});
+			local: true, source: '', sample_mode: sample_mode, scanner_mode: local_scanner_mode});
 	}
 
 	function showServerStatus(new_status) {
@@ -1908,14 +1910,25 @@ function setupBandScanner(socket, text, local_freqs) {
 			},
 			isPaused: () => paused,
 			getSampleMode: () => sample_mode,
-			onStatus: function (state, type, name, error, resuming) {
+			onStatus: function (state, type, name, error, resuming, scanner_mode) {
 				local_type = type || local_type;
+				local_scanner_mode = type ? scanner_mode : local_scanner_mode;
 				local_type_known = local_type_known || !!type;
-				showStatus({state: state, type: local_type, freqs: local_freqs[local_type], nodes: [], local: true, error: error, keep_graph: resuming, sample_mode: sample_mode,
+				showStatus({state: state, type: local_type, freqs: local_freqs[local_type], nodes: [], local: true, error: error, keep_graph: resuming, sample_mode: sample_mode, scanner_mode: local_scanner_mode,
 					source: name ? name + ' (' + text.local_port + ')' : text.local_port});
 			},
 			onValues: function (values) {
 				takeValues(values);
+			}
+		});
+	}
+
+	// scans with the node on a port of the server computer, or with the server's nodes if 'port' is null
+	function selectServerPort(port) {
+		selectPort(null, '');
+		socket.emit('band_scan_port', {port: port}, function (reply) {
+			if (reply && reply.error) {
+				show_serial_port_popup(reply.error);
 			}
 		});
 	}
@@ -1957,7 +1970,8 @@ function setupBandScanner(socket, text, local_freqs) {
 		refresh();
 	});
 	$('#scan_select_port').on('click', function () {
-		showLocalPortPopup(local_scan ? rotorhazard.band_scan_port : '', selectPort, !!socket);
+		showLocalPortPopup(local_scan ? rotorhazard.band_scan_port : '', selectPort,
+			socket && {port: server_status && server_status.port, remote: isRemoteServer(server_port), select_fn: selectServerPort});
 	});
 	// (the browser may only give access to the port again after a click, as Firefox does when the page is reloaded)
 	$('#scan_reconnect').on('click', () => requestLocalPort(selectPort, rotorhazard.band_scan_port));
