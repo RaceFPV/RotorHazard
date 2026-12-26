@@ -20,7 +20,7 @@ import scan_frequencies
 import scanner
 import serial_node
 import url_port
-from RHInterface import RHInterface
+from RHInterface import RHInterface, RHFEAT_STM32_MODE
 from RHRace import RaceStatus
 from interface_mapper import InterfaceType
 from test_socket_ports import FakeNode, SEATS, WRITE_LENGTHS, free_port, wait_for
@@ -184,6 +184,11 @@ class ScannerTestBase(unittest.TestCase):
 
 
 class NodeScanTest(ScannerTestBase):
+    def setUp(self):
+        super().setUp()
+        for node in self.nodes:  # (on an S32_BPill)
+            node.rhfeature_flags = RHFEAT_STM32_MODE
+
     def test_frequencies(self):
         freqs = scanner.node_scan_frequencies()
         gaps = [after - before for before, after in zip(freqs, freqs[1:])]
@@ -686,6 +691,242 @@ class GateScanTest(ScannerTestBase):
         self.assertEqual([freq for freq, _ in source.parse_record(frames[1][1])], [5800, 5917])
 
 
+class GenericScanBase(ScannerTestBase):
+    '''ESP32-C5 module with firmware that is not recognized'''
+    def setUp(self):
+        super().setUp()
+        self.nodes[0].firmware_proctype_str = 'c5_generic'
+
+    def scan(self):
+        self.socketio.values.clear()
+        self.scanner.open_viewer('a')
+        self.assertTrue(wait_for(lambda: 5658 in self.socketio.values and 5917 in self.socketio.values, 15.0))
+        source = self.scanner._source
+        self.assertIsInstance(source, scanner.GenericC5Source)
+        status = self.scanner.get_status()
+        self.assertEqual((status['type'], status['source']), ('esp32', 'c5_generic ({})'.format(self.url)))
+        self.scanner.close_viewer('a')
+        self.wait_stopped()
+        self.assertEqual((self.fake.enter_at, self.fake.exit_at), ([90] * SEATS, [70] * SEATS))
+        self.assertFalse(self.nodes[0].serial.rh_scan_hold)
+        self.assertTrue(all(abs(rssi - signal_rssi(freq)) <= 1 for freq, rssi in self.socketio.values.items()))
+        return source
+
+
+class GenericSeatsScanTest(GenericScanBase):
+    FAKE_CLASS = FakeSeatsModule
+
+    def test_scan(self):
+        self.assertFalse(self.scanner.get_status()['scanner_mode'])  # (not known yet)
+        self.assertIsNone(self.scan().mode_source)
+        self.assertFalse(self.scanner.get_status()['scanner_mode'])
+        # not checked again
+        with mock.patch.object(scanner.C5ScannerSource, 'open') as open_fn:
+            self.scan()
+            open_fn.assert_not_called()
+        # checked again after a reconnect
+        self.nodes[0].serial.rh_reopen_count = 1
+        self.assertEqual(scanner.C5ScannerSource.checked_modes(self.nodes[0]), {})
+
+    def test_race_sample_mode(self):
+        self.scanner.set_sample_mode('race')
+        self.assertTrue(self.scanner.get_status()['scanner_mode'])  # (so that the other mode can be selected)
+        self.scanner.set_sample_mode('scanner')
+        self.scan()
+        self.scanner.set_sample_mode('race')
+        self.assertFalse(self.scanner.get_status()['scanner_mode'])
+
+    def test_race(self):
+        self.scanner.open_viewer('a')
+        self.assertTrue(wait_for(lambda: self.socketio.values, 10.0))
+        self.scanner.prepare_race()
+        self.assertFalse(self.nodes[0].scan_hold)
+        self.assertTrue(wait_for(lambda: self.fake.freq == [5658, 5917], 1.0))
+
+    def test_modules(self):
+        interface = self.intf
+        def make_module(proctype, flags=0):
+            nodes = [mock.Mock(provider=interface, api_level=36, firmware_proctype_str=proctype if idx == 0 else None,
+                               multi_node_index=idx, rhfeature_flags=flags, serial=None) for idx in range(2)]
+            nodes[0].serial = nodes[1].serial = mock.Mock(port='COM1', rh_reopen_pending=False)
+            return nodes
+        generic, bpill = make_module('c5_generic'), make_module(None, RHFEAT_STM32_MODE)
+        widscan, gate = make_module('Widscan58 c5'), make_module('xiaoc5')
+        def found(*modules):
+            with mock.patch.object(self.scanner._racecontext, 'interface', mock.Mock(nodes=sum(modules, []))):
+                return [nodes for _, nodes in self.scanner._c5_modules()]
+        self.assertEqual(found(generic, bpill, widscan, gate), [widscan, gate, generic])
+        self.assertEqual(found(bpill), [])
+
+
+class GenericGateScanTest(GenericScanBase):
+    FAKE_CLASS = FakeGateModule
+
+    def test_scan(self):
+        self.assertIsInstance(self.scan().mode_source, scanner.FPVGateSource)
+        self.assertTrue(self.scanner.get_status()['scanner_mode'])
+        self.assertFalse(self.fake.scanning)
+
+
+class GenericWidscanScanTest(GenericScanBase):
+    FAKE_CLASS = FakeWidscan
+
+    def test_scan(self):
+        self.assertIsInstance(self.scan().mode_source, scanner.Widscan58Source)
+        self.assertTrue(self.scanner.get_status()['scanner_mode'])
+        self.assertFalse(self.fake.monitor)
+        # goes directly to the mode that was found
+        self.fake.commands.clear()
+        self.scan()
+        self.assertNotIn('scan on', self.fake.commands)
+
+
+class WidscanNoMonitorTest(ScannerTestBase):
+    '''Module with Widscan58 firmware that does not answer text commands'''
+    FAKE_CLASS = FakeSeatsModule
+
+    def test_scan(self):
+        self.nodes[0].firmware_proctype_str = 'Widscan58 C5'
+        self.assertTrue(self.scanner.get_status()['scanner_mode'])
+        self.scanner.open_viewer('a')
+        self.assertTrue(wait_for(lambda: len(self.socketio.values) >= 10, 10.0))
+        self.assertIsInstance(self.scanner._source, scanner.Widscan58Source)
+        self.assertFalse(self.scanner.get_status()['scanner_mode'])
+        self.scanner.close_viewer('a')
+        self.wait_stopped()
+        self.assertTrue(all(rssi == signal_rssi(freq) for freq, rssi in self.socketio.values.items()))
+
+
+class FakeBPill(FakeRadioNode):
+    '''S32_BPill with firmware that does not report its type'''
+    def _reply(self, cmd):
+        return bytes([0, RHFEAT_STM32_MODE]) if cmd == 0x11 else super()._reply(cmd)
+
+
+class AddedPortTest(ScannerTestBase):
+    '''Scanning with a node on a port that is not one of the timer's'''
+    FAKE_CLASS = FakeBPill
+
+    def setUp(self):
+        super().setUp()
+        for node in self.nodes:
+            node.rhfeature_flags = RHFEAT_STM32_MODE
+        self.added = FakeBPill(free_port()).start()
+        self.added_url = 'socket://127.0.0.1:{}'.format(self.added.port)
+        self.added_freq = list(self.added.freq)
+
+    def tearDown(self):
+        self.scanner.set_port(None)
+        super().tearDown()
+        self.added.stop()
+
+    def is_open(self):
+        return bool(self.scanner._scan_port and self.scanner._scan_port.is_usable())
+
+    def test_scan(self):
+        self.scanner.open_viewer('a')
+        self.assertTrue(wait_for(lambda: self.socketio.values, 5.0))
+        self.scanner.set_port(self.added_url)
+        self.assertTrue(wait_for(lambda: self.added.freq_writes or self.added.freq != self.added_freq, 5.0))
+        self.assertTrue(wait_for(lambda: self.fake.freq == [node.frequency for node in self.nodes], 2.0))
+        status = self.scanner.get_status()
+        self.assertEqual((status['state'], status['type'], status['port']), ('scanning', 'node', self.added_url))
+        self.assertIn(self.added_url, status['source'])
+        self.assertEqual(status['nodes'], [])
+        self.assertEqual(self.intf.nodes, self.nodes)
+        self.socketio.values.clear()
+        self.assertTrue(wait_for(lambda: self.socketio.values, 5.0))
+        self.assertTrue(all(rssi == signal_rssi(freq) for freq, rssi in self.socketio.values.items()))
+        self.race.race_status = RaceStatus.RACING  # (not used by the race)
+        self.assertEqual(self.scanner.get_status()['state'], 'scanning')
+        # the port is closed when the page is closed, with the frequency of the node restored
+        self.scanner.close_viewer('a')
+        self.assertTrue(wait_for(lambda: not self.scanner._thread, 10.0))
+        self.assertFalse(self.is_open())
+        self.assertTrue(wait_for(lambda: self.added.freq == self.added_freq, 2.0), self.added.freq)
+        # and opened again with it
+        self.scanner.open_viewer('a')
+        self.assertTrue(wait_for(self.is_open, 10.0))
+
+    def test_no_node(self):
+        self.scanner.open_viewer('a')
+        bad_url = 'socket://127.0.0.1:{}'.format(free_port())
+        with mock.patch.object(serial_node, 'discover', wraps=serial_node.discover) as discover_fn:
+            with self.assertRaises(IOError):
+                self.scanner.set_port(bad_url)
+            gevent.sleep(0.5)
+        self.assertEqual(discover_fn.call_count, 1)
+        self.assertIsNone(self.scanner.get_status()['port'])
+        self.scanner.set_port(self.added_url)
+        with self.assertRaises(IOError):
+            self.scanner.set_port(bad_url)
+        self.assertEqual(self.scanner.get_status()['port'], self.added_url)
+        self.assertTrue(wait_for(self.is_open, 10.0))
+
+    def test_released(self):
+        self.scanner.open_viewer('a')
+        self.scanner.set_port(self.added_url)
+        scan_port = self.scanner._scan_port
+        self.scanner.release_ports([self.url])
+        self.assertTrue(self.is_open())
+        self.scanner.release_ports([self.added_url])
+        self.assertFalse(scan_port.nodes)
+        self.assertIsNone(self.scanner.get_status()['port'])
+        self.assertTrue(wait_for(lambda: self.scanner._source and self.scanner._source.scan_port is None, 5.0))
+
+    def test_connection_lost(self):
+        self.scanner.open_viewer('a')
+        self.scanner.set_port(self.added_url)
+        self.assertTrue(wait_for(lambda: self.scanner._source and self.scanner._source.scan_port, 5.0))
+        node = self.scanner._scan_port.nodes[0]
+        node.handle_port_error(self.scanner._scan_port.interface, 'test')
+        self.added.monitor = False  # (as after the module is unplugged)
+        self.assertTrue(wait_for(lambda: self.is_open() and self.scanner._scan_port.nodes[0] is not node, 15.0))
+        self.assertTrue(wait_for(lambda: self.scanner.get_status()['state'] == 'scanning', 5.0))
+
+
+class AddedC5PortTest(AddedPortTest):
+    '''The same with an ESP32-C5 module'''
+    test_scan = test_no_node = test_released = None
+
+    def setUp(self):
+        super().setUp()
+        self.added.stop()
+        self.added = FakeWidscan(free_port()).start()
+        self.added_url = 'socket://127.0.0.1:{}'.format(self.added.port)
+
+    def test_module(self):
+        self.scanner.open_viewer('a')
+        self.scanner.set_port(self.added_url)
+        self.assertTrue(wait_for(lambda: isinstance(self.scanner._source, scanner.Widscan58Source), 5.0))
+        self.socketio.values.clear()
+        self.assertTrue(wait_for(lambda: len(self.socketio.values) >= 30, 10.0))
+        self.scanner.set_sample_mode('race')
+        self.assertTrue(wait_for(lambda: isinstance(self.scanner._source, scanner.C5SeatsSource), 5.0))
+        self.assertEqual(self.scanner.get_status()['type'], 'esp32')
+
+
+class AddedGenericPortTest(AddedPortTest):
+    '''The same with an ESP32-C5 module with firmware that is not recognized'''
+    test_scan = test_no_node = test_released = None
+
+    def setUp(self):
+        super().setUp()
+        self.added.stop()
+        self.added = FakeSeatsModule(free_port()).start()
+        self.added_url = 'socket://127.0.0.1:{}'.format(self.added.port)
+
+    def test_module(self):
+        self.scanner.open_viewer('a')
+        self.scanner.set_port(self.added_url)
+        self.assertTrue(wait_for(lambda: isinstance(self.scanner._source, scanner.GenericC5Source), 5.0))
+        self.socketio.values.clear()
+        self.assertTrue(wait_for(lambda: len(self.socketio.values) >= 10, 15.0))
+        self.assertTrue(all(rssi == signal_rssi(freq) for freq, rssi in self.socketio.values.items()))
+        status = self.scanner.get_status()
+        self.assertEqual((status['type'], status['port'], status['scanner_mode']), ('esp32', self.added_url, False))
+
+
 class ServerScanTest(unittest.TestCase):
     '''Scanning via the server's socket messages, with mock nodes'''
 
@@ -733,6 +974,24 @@ class ServerScanTest(unittest.TestCase):
             nodes[0].current_rssi = 150
             gevent.sleep(0.5)
             self.assertEqual(latest()[5658], 150)
+
+    def test_port(self):
+        self.client.emit('band_scan_open', {}, callback=True)
+        url = 'socket://127.0.0.1:{}'.format(free_port())
+        self.assertIn(url, self.client.emit('band_scan_port', {'port': url}, callback=True)['error'])
+        with mock.patch.dict(server.RaceContext.serverconfig.config['GENERAL'], {'SERIAL_PORTS': [url]}):
+            self.assertIn('in use', self.client.emit('band_scan_port', {'port': url}, callback=True)['error'])
+        fake = FakeRadioNode(free_port()).start()
+        try:
+            url = 'socket://127.0.0.1:{}'.format(fake.port)
+            num_nodes = len(server.RaceContext.interface.nodes)
+            self.assertIsNone(self.client.emit('band_scan_port', {'port': url}, callback=True)['error'])
+            self.assertEqual(server.RaceContext.band_scanner.get_status()['port'], url)
+            self.assertEqual(len(server.RaceContext.interface.nodes), num_nodes)
+            self.assertIsNone(self.client.emit('band_scan_port', {'port': None}, callback=True)['error'])
+            self.assertIsNone(server.RaceContext.band_scanner.get_status()['port'])
+        finally:
+            fake.stop()
 
     def test_page(self):
         # (not done via a request, as 'test_ui_api' needs to run before the first one)

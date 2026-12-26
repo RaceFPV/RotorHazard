@@ -405,9 +405,10 @@ def getDefNodeFwUpdateUrl():
         fwupdSelection = getFwupdSelection()
         # use firmware package for ESP32 node if one is connected or an ESP32 module was selected for update
         try:
-            curTypStr = RaceContext.interface.nodes[0].firmware_proctype_str \
-                        if (not fwupdSelection) and len(RaceContext.interface.nodes) else None
-            esp32PathStr = Esp32Fwupd.default_fw_pathname(fwupdSelection, curTypStr)
+            curNode = RaceContext.interface.nodes[0] if (not fwupdSelection) and len(RaceContext.interface.nodes) else None
+            esp32PathStr = Esp32Fwupd.default_fw_pathname(fwupdSelection, \
+                                                          curNode.firmware_proctype_str if curNode else None, \
+                                                          bool(curNode) and isEsp32FwNode(curNode))
             if esp32PathStr:
                 if RELEASE_VERSION.lower().find("dev") > 0:  # if "dev" server version then
                     # use current "dev" firmware at URL (same location as S32_BPill firmware)
@@ -730,7 +731,8 @@ def render_stream_heat(heat_id):
 @requires_auth
 def render_scanner():
     '''Route to band scanner page.'''
-    return render_template('scanner.html', local_freqs=scanner.local_scan_frequencies())
+    return render_template('scanner.html', local_freqs=scanner.local_scan_frequencies(),
+                           server_port=RaceContext.serverconfig.get_item('GENERAL', 'HTTP_PORT'))
 
 @APP.route('/imdtabler')
 def render_imdtabler():
@@ -1429,6 +1431,31 @@ def on_band_scan_bands(data):
 def on_band_scan_sample_mode(data):
     '''Sets the sample mode for band scanning: 'scanner' or 'race' '''
     RaceContext.band_scanner.set_sample_mode(data.get('mode'))
+
+@SOCKET_IO.on('band_scan_port')
+@requires_socketio_auth
+@catchLogExceptionsWrapper
+def on_band_scan_port(data):
+    '''Selects a serial port on the server computer to use only for band scanning (blank for the nodes of the timer);
+       returns (via ack callback) a dict with 'error' (None if done)'''
+    port = str(data.get('port') or '').strip()
+    if port:
+        rh_interface = RaceContext.interface.get_rh_interface()
+        used_ports = list(RaceContext.serverconfig.get_item('GENERAL', 'SERIAL_PORTS') or []) + \
+                     [RaceContext.serverconfig.get_item('LED', 'SERIAL_CTRLR_PORT')] + \
+                     list(rh_interface.get_serial_port_names() if hasattr(rh_interface, 'get_serial_port_names') else [])
+        if SerialPortInfo._norm_key(port) in [SerialPortInfo._norm_key(used_port) for used_port in used_ports if used_port]:
+            return {'error': __("Serial port {0} is in use by the timer").format(port)}
+        denied_msg = getPortAccessDeniedMsg(port)
+        if denied_msg:
+            logger.warning(denied_msg)
+            return {'error': denied_msg}
+    try:
+        RaceContext.band_scanner.set_port(port or None)
+    except IOError as ex:
+        logger.warning("Port not selected for band scanner: {}".format(ex))
+        return {'error': __("Unable to connect to a node on serial port {0}").format(port)}
+    return {'error': None}
 
 @SOCKET_IO.on('band_scan_node')
 @requires_socketio_auth
@@ -3370,6 +3397,7 @@ def on_setup_esp32_fwupd_port(data):
         return {'ok': False, 'message': denied_msg}
     if RaceContext.race.race_status != RaceStatus.READY:
         return {'ok': False, 'rejected': 'race'}
+    RaceContext.band_scanner.release_ports([port])
     serial_ports = list(RaceContext.serverconfig.get_item('GENERAL', 'SERIAL_PORTS') or [])
     if port not in serial_ports:
         serial_ports.append(port)
@@ -3394,14 +3422,16 @@ def getPortAccessDeniedMsg(port):
     return __("Permission denied for serial port {0}; add the server user ({1}) to the '{2}' group (for example: sudo usermod -aG {2} {1}), then log out and back in and restart the server").\
                 format(port, info['user'], info['group'])
 
-# returns the type of node board for firmware update (ESP32 or S32_BPill) indicated by the given processor type
-def getFwupdTypeForProctype(proctypeStr):
-    if proctypeStr:
-        if esp32flasher.is_esp32_proctype(proctypeStr):
-            return FWUPD_TYPE_ESP32
-        if proctypeStr.upper().startswith('STM32'):
-            return FWUPD_TYPE_S32BPILL
-    return None
+# returns True if the given node is an ESP32 node that is flash-updated via esptool
+def isEsp32FwNode(node):
+    from RHInterface import is_esp32_fw_node  #pylint: disable=import-error
+    return is_esp32_fw_node(node)
+
+# returns the type of node board for firmware update (ESP32 or S32_BPill) that the given node is on
+def getFwupdTypeForNode(node):
+    if (node.firmware_proctype_str or '').upper().startswith('STM32'):
+        return FWUPD_TYPE_S32BPILL
+    return FWUPD_TYPE_ESP32 if isEsp32FwNode(node) else None
 
 @SOCKET_IO.on('select_fwupd_port')
 @requires_socketio_auth
@@ -3424,7 +3454,7 @@ def on_select_fwupd_port(data):
     for node in open_nodes:
         serial_obj = getattr(node, 'serial', None)
         if serial_obj is not None and SerialPortInfo._norm_key(serial_obj.port) == port_key:
-            typeStr = getFwupdTypeForProctype(node.firmware_proctype_str)
+            typeStr = getFwupdTypeForNode(node)
             if not typeStr:
                 logger.info("Node on serial port '{}' (type={}) is not a node board that can be flash-updated".\
                             format(port, node.firmware_proctype_str))
@@ -3434,6 +3464,7 @@ def on_select_fwupd_port(data):
             logger.info("Serial port '{}' selected for node firmware update ({}, open node)".format(port, typeStr))
             return {'ok': True, 'type': typeStr}
     # port not open: attempt connection to a node there, then close the port
+    RaceContext.band_scanner.release_ports([port])
     denied_msg = getPortAccessDeniedMsg(port)
     if denied_msg:
         logger.warning(denied_msg)
@@ -3453,7 +3484,7 @@ def on_select_fwupd_port(data):
             node.serial.close()
         except Exception:
             pass
-    typeStr = getFwupdTypeForProctype(found_node.firmware_proctype_str) if found_node else None
+    typeStr = getFwupdTypeForNode(found_node) if found_node else None
     if typeStr:
         versionStr = found_node.firmware_version_str
         proctypeStr = found_node.firmware_proctype_str
@@ -5004,6 +5035,7 @@ def apply_serial_ports_change(old_ports, new_ports):
     if RaceContext.race.race_status != RaceStatus.READY:
         logger.info("Race in progress or unsaved; serial port changes will be applied after restart")
         return {'restart': True, 'attempted': [], 'failed': []}
+    RaceContext.band_scanner.release_ports(added_ports)
     removed_nodes = rh_interface.remove_serial_ports(removed_ports) if removed_ports else []
     new_nodes = rh_interface.add_serial_ports(added_ports) if added_ports else []
     # nodes on newly opened ports take the seats of nodes whose serial port was lost (e.g. node moved to another USB socket);
