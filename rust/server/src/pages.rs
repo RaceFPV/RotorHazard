@@ -217,6 +217,12 @@ pub fn page_context(path: &str, state: &crate::state::SharedState) -> serde_json
                     .unwrap_or(false)
             }),
         }),
+        // server.py render_scanner passes the server's HTTP port so the
+        // scanner page's port popup can tell a remote server
+        // (setupBandScanner's fourth argument, server_port).
+        "/scanner" => json!({
+            "server_port": read_config_item(&state.data_dir, "GENERAL", "HTTP_PORT"),
+        }),
         _ => serde_json::Value::Null,
     }
 }
