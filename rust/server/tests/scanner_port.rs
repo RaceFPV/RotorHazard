@@ -92,7 +92,39 @@ fn band_scan_port_scans_with_an_added_server_port() {
             &json!({"port": board.port}),
             T,
         ));
-        assert!(ack["error"].is_null(), "selecting the port failed: {}", ack);
+        if !ack["error"].is_null() {
+            // diagnostic: why could the port not be opened?
+            use std::io::IsTerminal;
+            let std_open = match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&board.port)
+            {
+                Ok(f) => format!("std open ok, is_terminal={}", f.is_terminal()),
+                Err(e) => format!("std open err: {}", e),
+            };
+            let direct = match serialport::new(&board.port, 115200)
+                .timeout(Duration::from_millis(250))
+                .open()
+            {
+                Ok(_) => "serialport open ok".to_string(),
+                Err(e) => format!("serialport open err: {:?}", e),
+            };
+            let listing = std::process::Command::new("ls")
+                .args(["-l", "/dev/pts"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            panic!(
+                "selecting the port failed: {} (port {}; {}; {}; python {}; ls /dev/pts:\n{})",
+                ack,
+                board.port,
+                std_open,
+                direct,
+                python(),
+                listing
+            );
+        }
 
         // the scan now runs on the board: a signal on 5800 MHz
         let deadline = Instant::now() + Duration::from_secs(30);
