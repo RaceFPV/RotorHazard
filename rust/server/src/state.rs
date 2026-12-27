@@ -355,6 +355,8 @@ pub struct AppState {
     /// Active mock signal provider (name + state), per MockSignal.py
     pub mock_provider: Mutex<(String, crate::mock::MockProvider)>,
     pub hardware: Mutex<Option<crate::hardware::HardwareInterface>>,
+    /// Band scanner (scanner.py port): the shared scan for the Band Scanner page
+    pub scanner: crate::scanner::BandScanner,
     /// LED event manager (led_event_manager.py port)
     pub led_manager: crate::led::LedManager,
     /// VRx Control manager (VRxControl.py port; controllers come from plugins)

@@ -54,6 +54,8 @@ pub fn stage_race(state: &SharedState) {
         }
         race.format_id
     };
+    // end any band scan using hardware needed for the race (RHRace.stage)
+    state.scanner.prepare_race(state);
     let tones = db::with_db(state, |conn| {
         conn.query_row(
             "SELECT staging_fixed_tones FROM race_format WHERE id = ?1",

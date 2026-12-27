@@ -21,6 +21,8 @@ import sys
 import time
 import tty
 
+import math
+
 START = time.time()
 
 READ_REVISION_CODE = 0x22
@@ -72,6 +74,12 @@ SUPPORTED_MAX = 5917
 SUPPORTED_MIN = 5180
 
 
+def signal_rssi(freq):
+    """RSSI the fake board reports for a seat tuned to freq: a signal on 5800 MHz
+    (the band-scanner test signal of tests/test_scanner.py)"""
+    return int(40 + 80 * math.exp(-((freq - 5800) / 10.0) ** 2 / 2))
+
+
 def checksum(data):
     return sum(data) & 0xFF
 
@@ -118,7 +126,9 @@ class Board:
         if command == READ_MULTINODE_COUNT:
             return bytes([self.seats])
         if command == READ_RHFEAT_FLAGS:
-            return bytes([0x00, 0x0F])
+            # a generic ESP32-C5 node (c5_generic) reports no feature flags; the
+            # 0x0004 bit would mark it an STM32 multi-node board
+            return bytes([0x00, 0x00])
         if command == READ_FW_VERSION:
             return self._text16("1.2.2-C5MK-sim")
         if command == READ_FW_PROCTYPE:
@@ -141,6 +151,10 @@ class Board:
             return bytes([3])
         if command == READ_NODE_RSSI_NADIR:
             return bytes([1])
+        if command == READ_LAP_PASS_STATS:
+            # the band scanner reads RSSI from the pass-stats block (0x0D)
+            return bytes([0, 0x03, 0xE8, signal_rssi(self.frequency[self.slot]),
+                          120, 0, 0x03, 0xE8])
         # lap stats, time, anything else: zeros mean "no pass"
         return bytes(size)
 

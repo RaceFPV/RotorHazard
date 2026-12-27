@@ -103,6 +103,19 @@ print("PASS: untunable frequency reported" if ok else "FAIL: frequency failure n
 sys.exit(0 if ok else 1)
 ' || fail=1
 
+# The Band Scanner page's socket API (band_scan_open + band_scan_data): the
+# eight seats scan the band and must show the fake board's signal on 5800 MHz.
+SCAN=$("$PY" "$HERE/band_scan_client.py" "http://127.0.0.1:$HTTP_PORT" 25)
+echo "band scan: $SCAN"
+echo "$SCAN" | "$PY" -c '
+import json, sys
+r = json.loads(sys.stdin.read())
+ok = (r["type"] == "esp32" and r["status_state"] == "scanning" and r["n_values"] > 40
+      and r["peak"] is not None and 5790 <= r["peak"] <= 5810 and (r["peak_rssi"] or 0) > 80)
+print("PASS: band scanner sees the signal" if ok else "FAIL: band scanner " + json.dumps(r))
+sys.exit(0 if ok else 1)
+' || fail=1
+
 BOARD=$("$PY" -c 'import json,sys; b=json.load(open(sys.argv[1])); print(json.dumps({k: b[k] for k in ("register_tests","register_failures","power_downs","freq_values")}))' "$BOARD_LOG")
 echo "board counters: $BOARD"
 if [ "$fail" -eq 0 ]; then

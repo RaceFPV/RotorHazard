@@ -204,6 +204,12 @@ impl HardwareInterface {
         let Some(node) = self.nodes.get(node_index) else {
             return false;
         };
+        if node.scan_hold() {
+            // settings are kept and sent later (RHInterface._settings_deferred):
+            // the band scanner has the node; scan_end restores the profile's
+            // frequency when the scan is done
+            return true;
+        }
         let confirmed = node.set_frequency(freq);
         if !confirmed {
             tracing::warn!(
@@ -217,7 +223,9 @@ impl HardwareInterface {
 
     pub fn set_enter_at_level(&mut self, node_index: usize, level: i64) {
         if let Some(node) = self.nodes.get(node_index) {
-            node.write_enter_at_level(level as u16);
+            if !node.scan_hold() {
+                node.write_enter_at_level(level as u16);
+            }
         }
         if let Some(v) = self.cur_enter_at.get_mut(node_index) {
             *v = level;
@@ -226,7 +234,9 @@ impl HardwareInterface {
 
     pub fn set_exit_at_level(&mut self, node_index: usize, level: i64) {
         if let Some(node) = self.nodes.get(node_index) {
-            node.write_exit_at_level(level as u16);
+            if !node.scan_hold() {
+                node.write_exit_at_level(level as u16);
+            }
         }
         if let Some(v) = self.cur_exit_at.get_mut(node_index) {
             *v = level;
@@ -251,6 +261,10 @@ impl HardwareInterface {
                 break;
             }
             let node = self.nodes[idx].clone();
+
+            if node.scan_hold() {
+                continue; // in use by band scanner (no polling)
+            }
 
             // A port was just reopened.  Do not write anything until the
             // node answers a harmless revision read - writing to a board

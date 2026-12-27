@@ -37,6 +37,8 @@ mod phase3;
 mod results;
 mod restart;
 mod race;
+mod scan_frequencies;
+mod scanner;
 mod sensor;
 mod socket;
 mod state;
@@ -301,6 +303,7 @@ async fn main() {
             crate::mock::MockProvider::NoSignal,
         )),
         hardware: Mutex::new(None),
+        scanner: crate::scanner::BandScanner::new(),
         led_manager,
         vrx_manager: crate::vrx::VRxControlManager::new(),
         cluster: std::sync::OnceLock::new(),
@@ -325,6 +328,13 @@ async fn main() {
         .with_state(state.clone())
         .build_layer();
     state.io.set(io.clone()).expect("io set once");
+
+    // band scanner: the scan loop runs while a Band Scanner page is watching
+    {
+        let scanner_state = state.clone();
+        state.scanner.set_runtime(tokio::runtime::Handle::current());
+        std::thread::spawn(move || crate::scanner::scanner_thread(scanner_state));
+    }
 
     // install the discovered hardware interface
     if let Some(hw) = hardware_opt {
@@ -439,6 +449,15 @@ async fn main() {
             let mut hb_tick: u64 = 0;
             loop {
                 interval.tick().await;
+                // a node held by the band scanner is not polled: its heartbeat
+                // RSSI is 0 and it is not crossing (RHInterface.get_heartbeat_json)
+                let scan_held: Vec<bool> = hb_state
+                    .hardware
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|hw| hw.nodes.iter().map(|n| n.scan_hold()).collect())
+                    .unwrap_or_default();
                 let payload = db::with_db(&hb_state, |conn| {
                     let profile_id = db::current_profile_id(conn);
                     let freqs = db::profile_frequencies(conn, profile_id);
@@ -475,14 +494,26 @@ async fn main() {
                     let mock = hb_state.mock.lock().unwrap();
                     json!({
                         "current_rssi": (0..hb_state.node_count())
-                            .map(|i| mock.get(i).map(|m| m.current_rssi).unwrap_or(0))
+                            .map(|i| {
+                                if scan_held.get(i).copied().unwrap_or(false) {
+                                    0
+                                } else {
+                                    mock.get(i).map(|m| m.current_rssi).unwrap_or(0)
+                                }
+                            })
                             .collect::<Vec<_>>(),
                         "frequency": frequencies,
                         "loop_time": (0..hb_state.node_count())
                             .map(|i| mock.get(i).map(|m| m.loop_time).unwrap_or(1))
                             .collect::<Vec<_>>(),
                         "crossing_flag": (0..hb_state.node_count())
-                            .map(|i| mock.get(i).map(|m| m.crossing_flag).unwrap_or(false))
+                            .map(|i| {
+                                if scan_held.get(i).copied().unwrap_or(false) {
+                                    false
+                                } else {
+                                    mock.get(i).map(|m| m.crossing_flag).unwrap_or(false)
+                                }
+                            })
                             .collect::<Vec<_>>(),
                     })
                 });

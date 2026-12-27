@@ -44,6 +44,13 @@ pub const MAX_FREQUENCY_RETRY_COUNT: u32 = 4;
 /// safer, can be longer but not shorter").
 pub const RX_REGISTER_SETTLE: std::time::Duration = std::time::Duration::from_millis(30);
 pub const WRITE_FREQUENCY: u8 = 0x51;
+/// band-scanner timing (RHInterface.SCAN_*): time for a node to send a new
+/// frequency to its RX5808 (25 ms) and for it to settle (35 ms), and the
+/// readings until the node's median filter (255 samples) follows a new frequency
+pub const SCAN_TUNE_SECS: f64 = 0.060;
+pub const SCAN_FILTER_SAMPLES: f64 = 140.0;
+pub const SCAN_MIN_LOOP_SECS: f64 = 0.001;
+pub const SCAN_MAX_LOOP_SECS: f64 = 0.002;
 pub const WRITE_ENTER_AT_LEVEL: u8 = 0x71;
 pub const WRITE_EXIT_AT_LEVEL: u8 = 0x72;
 pub const WRITE_CURNODE_INDEX: u8 = 0x7A;
@@ -259,6 +266,11 @@ pub struct SerialNode {
     pub exit_at_level: i64,
     pub baud: u32,
     pub serial: Arc<Mutex<Box<dyn serialport::SerialPort>>>,
+    /// node loop time (us) from the last lap-stats read; the band scanner's
+    /// dwell time is derived from it (RHInterface.scan_dwell_secs)
+    pub loop_time: std::sync::atomic::AtomicU32,
+    /// True while the band scanner has the node reserved (scan_hold)
+    pub scan_hold: std::sync::atomic::AtomicBool,
 }
 
 impl Clone for SerialNode {
@@ -277,6 +289,12 @@ impl Clone for SerialNode {
             exit_at_level: self.exit_at_level,
             baud: self.baud,
             serial: self.serial.clone(),
+            loop_time: std::sync::atomic::AtomicU32::new(
+                self.loop_time.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            scan_hold: std::sync::atomic::AtomicBool::new(
+                self.scan_hold.load(std::sync::atomic::Ordering::Relaxed),
+            ),
         }
     }
 }
@@ -431,6 +449,95 @@ impl SerialNode {
         self.write_block(FORCE_END_CROSSING, &[0])
     }
 
+    /// True while the band scanner has the node reserved for its own use.
+    pub fn scan_hold(&self) -> bool {
+        self.scan_hold.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// serial_node.py hold_port: reserves the node for the band scanner (no
+    /// polling is done on it while held; its wanted frequency stays in the
+    /// profile).
+    pub fn set_scan_hold(&self, hold: bool) {
+        self.scan_hold
+            .store(hold, std::sync::atomic::Ordering::Relaxed);
+        if hold {
+            if let Some(holder) = &self.curnode_holder {
+                if let Ok(mut current) = holder.lock() {
+                    // current multi-node index on the processor is unknown
+                    *current = -1;
+                }
+            }
+        }
+    }
+
+    /// Raw write for the scanner-mode protocols (serial_node.py raw_write).
+    pub fn raw_write(&self, data: &[u8]) -> bool {
+        let mut ser = self.serial.lock().unwrap();
+        ser.write_all(data).is_ok()
+    }
+
+    /// Returns the bytes received so far, without waiting (serial_node.py raw_read).
+    pub fn raw_read(&self) -> Vec<u8> {
+        let mut ser = self.serial.lock().unwrap();
+        let count = match ser.bytes_to_read() {
+            Ok(n) if n > 0 => n as usize,
+            _ => return Vec::new(),
+        };
+        let mut buf = vec![0u8; count];
+        match ser.read(&mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                buf
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// RHInterface.scan_tune: writes the frequency without reading it back.
+    pub fn scan_tune(&self, frequency: u16) {
+        self.write_block(WRITE_FREQUENCY, &frequency.to_be_bytes());
+    }
+
+    /// RHInterface.scan_read_frequency.
+    pub fn scan_read_frequency(&self) -> Option<u16> {
+        self.read_frequency()
+    }
+
+    /// RHInterface.scan_dwell_secs: time from tuning until the RSSI belongs to
+    /// the new frequency.
+    pub fn scan_dwell_secs(&self) -> f64 {
+        let loop_secs = (self.loop_time.load(std::sync::atomic::Ordering::Relaxed) as f64
+            / 1_000_000.0)
+            .clamp(SCAN_MIN_LOOP_SECS, SCAN_MAX_LOOP_SECS);
+        SCAN_TUNE_SECS + SCAN_FILTER_SAMPLES * loop_secs
+    }
+
+    /// RHInterface.scan_read_rssi: RSSI for the band scanner from the
+    /// lap-stats block (also keeping the node's loop time).
+    pub fn scan_read_rssi(&self) -> Option<i32> {
+        if self.api_level < 18 {
+            return None;
+        }
+        let data = if self.api_level >= 32 {
+            self.read_block(READ_LAP_PASS_STATS, 8)?
+        } else {
+            self.read_block(READ_LAP_STATS, if self.api_level >= 21 { 16 } else { 19 })?
+        };
+        if data.len() < 8 {
+            return None;
+        }
+        let loop_time = ((data[6] as u32) << 8) | data[7] as u32;
+        self.loop_time
+            .store(loop_time, std::sync::atomic::Ordering::Relaxed);
+        let rssi_val = data[3] as i32;
+        // Node.is_valid_rssi: API 18+ nodes have max_rssi_value 255
+        if rssi_val > 0 && rssi_val < 255 {
+            Some(rssi_val)
+        } else {
+            None
+        }
+    }
+
     /// Re-opens the serial port after a lost/failed connection (USB
     /// re-plug, node reset, ...).  Swaps the new port into the shared
     /// handle in place, so all slot clones pick it up.
@@ -568,6 +675,8 @@ pub fn discover_nodes(
                     exit_at_level: 0,
                     baud,
                     serial: Arc::new(Mutex::new(sp)),
+                    loop_time: std::sync::atomic::AtomicU32::new(0),
+                    scan_hold: std::sync::atomic::AtomicBool::new(false),
                 };
                 {
                     let ser = node.serial.lock().unwrap();

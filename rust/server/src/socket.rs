@@ -127,6 +127,22 @@ pub fn register_handlers(io: SocketIo, state: SharedState) {
         // plugin-bridge RPC endpoint (out-of-process RHAPI)
         crate::pluginrpc::register_rpc(&socket, state.clone());
 
+        // Band Scanner page events + the viewer is closed when the page goes
+        register_scanner_handlers(&socket, state.clone());
+
+        // band scanner: closing the page ends its viewer
+        {
+            let disc_state = state.clone();
+            socket.on_disconnect(
+                move |sock: SocketRef, _reason: socketioxide::socket::DisconnectReason| {
+                    let state = disc_state.clone();
+                    async move {
+                        state.scanner.close_viewer(&sock.id.to_string());
+                    }
+                },
+            );
+        }
+
         // push initial data trigger: the browser requests its page data in
         // response to load_all (emit_frontend_load, delayed 50ms like Python)
         {
@@ -4131,4 +4147,98 @@ fn handle_set_profile(state: &SharedState, profile_val: i64) -> bool {
         cluster.resend_frequencies();
     }
     true
+}
+
+/// Band Scanner page socket events (server.py on_band_scan_*). The page joins
+/// the `band_scanner` room on open; scan data and status are emitted there.
+fn register_scanner_handlers(socket: &SocketRef, _state: SharedState) {
+    socket.on(
+        "band_scan_open",
+        move |sock: SocketRef, ack: AckSender, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let value = data.0.unwrap_or(Value::Null);
+            let paused = value.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
+            let bands = value
+                .get("bands")
+                .and_then(|v| v.as_str())
+                .filter(|b| !b.is_empty())
+                .unwrap_or(crate::scan_frequencies::VIEW_BANDS);
+            let freq = value.get("freq").and_then(|v| v.as_i64());
+            let sid = sock.id.to_string();
+            sock.join(crate::scanner::SOCKET_ROOM);
+            state.scanner.open_viewer(&state, &sid, paused, bands, freq);
+            let _ = ack.send(&state.scanner.get_status(&state));
+        },
+    );
+
+    socket.on(
+        "band_scan_pause",
+        move |sock: SocketRef, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let value = data.0.unwrap_or(Value::Null);
+            let paused = value.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
+            state.scanner.set_paused(&sock.id.to_string(), paused);
+        },
+    );
+
+    socket.on(
+        "band_scan_bands",
+        move |sock: SocketRef, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let value = data.0.unwrap_or(Value::Null);
+            let bands = value.get("bands").and_then(|v| v.as_str()).unwrap_or("");
+            let freq = value.get("freq").and_then(|v| v.as_i64());
+            state.scanner.set_bands(&sock.id.to_string(), bands, freq);
+        },
+    );
+
+    socket.on(
+        "band_scan_sample_mode",
+        move |sock: SocketRef, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let value = data.0.unwrap_or(Value::Null);
+            let mode = value.get("mode").and_then(|v| v.as_str());
+            state.scanner.set_sample_mode(&state, mode);
+        },
+    );
+
+    socket.on(
+        "band_scan_node",
+        move |sock: SocketRef, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let value = data.0.unwrap_or(Value::Null);
+            let node = value.get("node").and_then(|v| v.as_i64());
+            state.scanner.select_node(&state, node);
+        },
+    );
+
+    socket.on(
+        "band_scan_port",
+        move |sock: SocketRef, ack: AckSender, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) { return; }
+            let value = data.0.unwrap_or(Value::Null);
+            let port = value
+                .get("port")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            // scanning with a server port (scan_port.py) is not ported yet
+            let error = if port.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "Unable to connect to a node on serial port {}",
+                    port
+                ))
+            };
+            let _ = ack.send(&json!({"error": error}));
+        },
+    );
 }

@@ -390,6 +390,44 @@ impl SocketClient {
         }
     }
 
+    /// Socket.io ack round-trip sending `data` as the event payload itself
+    /// (the Band Scanner events take their fields at the top level).
+    pub fn emit_ack_payload(&self, event: &str, data: &Value, timeout: Duration) -> Value {
+        let id = self
+            .ack_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ack_shared = self.ack_results.clone();
+        let _ = self.client.emit_with_ack(
+            event,
+            data.clone(),
+            timeout,
+            move |payload, _| {
+                if let rust_socketio::Payload::Text(vals) = payload {
+                    if let Some(v) = vals.into_iter().next() {
+                        let (lock, cvar) = &*ack_shared;
+                        let mut acks = lock.lock().unwrap();
+                        acks.insert(id, v);
+                        cvar.notify_all();
+                    }
+                }
+            },
+        );
+        let (lock, cvar) = &*self.ack_results;
+        let mut acks = lock.lock().unwrap();
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(v) = acks.remove(&id) {
+                return v;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                panic!("Timed out waiting for ack on \"{}\"", event);
+            }
+            let (guard, _) = cvar.wait_timeout(acks, remaining).unwrap();
+            acks = guard;
+        }
+    }
+
     /// Socket.io ack round-trip: emits with an ack callback and waits
     /// for the reply (used by the auth tests).
     pub fn emit_ack(&self, event: &str, data: &Value, timeout: Duration) -> Value {

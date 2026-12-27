@@ -222,6 +222,9 @@ pub fn page_context(path: &str, state: &crate::state::SharedState) -> serde_json
         // (setupBandScanner's fourth argument, server_port).
         "/scanner" => json!({
             "server_port": read_config_item(&state.data_dir, "GENERAL", "HTTP_PORT"),
+            // scanner.py render_scanner: local_scan_frequencies() for the page's
+            // own scanning with a node on a local port
+            "local_freqs": crate::scan_frequencies::local_scan_frequencies(),
         }),
         _ => serde_json::Value::Null,
     }
