@@ -367,6 +367,12 @@ pub struct AppState {
     pub actions_engine: crate::actions::ActionEngine,
     /// Set when a change requires a server restart (node fw update)
     pub restart_required: std::sync::atomic::AtomicBool,
+    /// Firmware-update flow: selected update port / node board
+    /// (server.py FwupdSelection + interface fwupd serial)
+    pub fwupd: Mutex<crate::fwupd::FwupdState>,
+    /// True while a firmware update owns the serial ports (the node poll
+    /// loops stay idle, as Python's stop_background_threads leaves them)
+    pub bg_paused: std::sync::atomic::AtomicBool,
     /// True when this timer has joined a primary as a secondary
     pub cluster_joined: std::sync::atomic::AtomicBool,
     /// Instance token emitted in load_all; clients reload when it changes

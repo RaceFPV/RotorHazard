@@ -265,7 +265,7 @@ pub struct SerialNode {
     pub enter_at_level: i64,
     pub exit_at_level: i64,
     pub baud: u32,
-    pub serial: Arc<Mutex<Box<dyn serialport::SerialPort>>>,
+    pub serial: Arc<Mutex<Option<Box<dyn serialport::SerialPort>>>>,
     /// node loop time (us) from the last lap-stats read; the band scanner's
     /// dwell time is derived from it (RHInterface.scan_dwell_secs)
     pub loop_time: std::sync::atomic::AtomicU32,
@@ -327,7 +327,10 @@ impl SerialNode {
         // check_set_multi_node_index.
         for _ in 0..=MAX_RETRY_COUNT * 5 {
             {
-                let mut ser = self.serial.lock().unwrap();
+                let mut guard = self.serial.lock().unwrap();
+                let Some(ser) = guard.as_mut() else {
+                    return false;
+                };
                 let _ = ser.clear(serialport::ClearBuffer::Input);
                 let payload = vec![WRITE_CURNODE_INDEX, self.multi_node_index as u8,
                     calculate_checksum(&[self.multi_node_index as u8])];
@@ -336,7 +339,10 @@ impl SerialNode {
                 }
             }
             let reply = {
-                let mut ser = self.serial.lock().unwrap();
+                let mut guard = self.serial.lock().unwrap();
+                let Some(ser) = guard.as_mut() else {
+                    return false;
+                };
                 if ser.write_all(&[READ_CURNODE_INDEX]).is_err() {
                     None
                 } else {
@@ -363,7 +369,8 @@ impl SerialNode {
         if !self.ensure_multi_index() {
             return None;
         }
-        let mut ser = self.serial.lock().unwrap();
+        let mut guard = self.serial.lock().unwrap();
+        let ser = guard.as_mut()?;
         for _ in 0..=MAX_RETRY_COUNT {
             let _ = ser.clear(serialport::ClearBuffer::Input);
             if ser.write_all(&[command]).is_err() {
@@ -382,7 +389,10 @@ impl SerialNode {
         if !self.ensure_multi_index() {
             return false;
         }
-        let mut ser = self.serial.lock().unwrap();
+        let mut guard = self.serial.lock().unwrap();
+        let Some(ser) = guard.as_mut() else {
+            return false;
+        };
         let mut payload = vec![command];
         payload.extend_from_slice(data);
         payload.push(calculate_checksum(data));
@@ -483,13 +493,19 @@ impl SerialNode {
 
     /// Raw write for the scanner-mode protocols (serial_node.py raw_write).
     pub fn raw_write(&self, data: &[u8]) -> bool {
-        let mut ser = self.serial.lock().unwrap();
-        ser.write_all(data).is_ok()
+        let mut guard = self.serial.lock().unwrap();
+        match guard.as_mut() {
+            Some(ser) => ser.write_all(data).is_ok(),
+            None => false,
+        }
     }
 
     /// Returns the bytes received so far, without waiting (serial_node.py raw_read).
     pub fn raw_read(&self) -> Vec<u8> {
-        let mut ser = self.serial.lock().unwrap();
+        let mut guard = self.serial.lock().unwrap();
+        let Some(ser) = guard.as_mut() else {
+            return Vec::new();
+        };
         let count = match ser.bytes_to_read() {
             Ok(n) if n > 0 => n as usize,
             _ => return Vec::new(),
@@ -549,6 +565,12 @@ impl SerialNode {
         }
     }
 
+    /// Closes this node's serial handle (firmware-update flow: the flasher
+    /// needs the port to itself).  Reads fail until the port is reopened.
+    pub fn close_serial(&self) {
+        *self.serial.lock().unwrap() = None;
+    }
+
     /// Re-opens the serial port after a lost/failed connection (USB
     /// re-plug, node reset, ...).  Swaps the new port into the shared
     /// handle in place, so all slot clones pick it up.
@@ -559,7 +581,7 @@ impl SerialNode {
         {
             Ok(sp) => {
                 let mut guard = self.serial.lock().unwrap();
-                *guard = sp;
+                *guard = Some(sp);
                 self.reopen_count
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 true
@@ -687,13 +709,12 @@ pub fn discover_nodes(
                     enter_at_level: 0,
                     exit_at_level: 0,
                     baud,
-                    serial: Arc::new(Mutex::new(sp)),
+                    serial: Arc::new(Mutex::new(Some(sp))),
                     loop_time: std::sync::atomic::AtomicU32::new(0),
                     scan_hold: std::sync::atomic::AtomicBool::new(false),
                     reopen_count: std::sync::atomic::AtomicU32::new(0),
                 };
-                {
-                    let ser = node.serial.lock().unwrap();
+                if let Some(ser) = node.serial.lock().unwrap().as_mut() {
                     let _ = ser.clear(serialport::ClearBuffer::Input);
                 }
                 let api_level = match probe_api_level(&node) {

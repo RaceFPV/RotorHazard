@@ -21,6 +21,7 @@ mod pagecache;
 mod db;
 mod export_import;
 mod fwupdate;
+mod fwupd;
 mod led;
 mod mock;
 mod vrx;
@@ -32,6 +33,7 @@ mod pluginrepo;
 mod plugininstall;
 mod pluginroutes;
 mod serial;
+mod serial_ports;
 mod payloads;
 mod phase3;
 mod results;
@@ -309,6 +311,8 @@ async fn main() {
         cluster: std::sync::OnceLock::new(),
         actions_engine: crate::actions::ActionEngine::new(),
         restart_required: std::sync::atomic::AtomicBool::new(false),
+        fwupd: std::sync::Mutex::new(crate::fwupd::FwupdState::default()),
+        bg_paused: std::sync::atomic::AtomicBool::new(false),
         cluster_joined: std::sync::atomic::AtomicBool::new(false),
         server_instance_token: state::now_epoch_ms() as f64 + (state::monotonic() * 1000.0).fract(),
         cal_undo: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -369,6 +373,12 @@ async fn main() {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                if hw_state
+                    .bg_paused
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    continue; // firmware update owns the serial ports
+                }
                 let now = state::monotonic();
                 if let Some(hw) = hw_state.hardware.lock().unwrap().as_mut() {
                     hw.update(&hw_state, now);
@@ -394,6 +404,12 @@ async fn main() {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if hp_state
+                    .bg_paused
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    continue; // firmware update owns the serial ports
+                }
                 if let Some(hw) = hp_state.hardware.lock().unwrap().as_mut() {
                     hw.hotplug_scan(&hp_state, &[led_cfg_port.clone()]);
                 }

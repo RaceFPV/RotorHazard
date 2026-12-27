@@ -6,10 +6,9 @@
 //! 57600 8E1, synchronize, read chip id, erase flash, write the image,
 //! verify by read-back, GO, then flag a restart.
 
-use crate::serial::{calculate_checksum, SerialNode};
+use crate::serial::calculate_checksum;
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
-use tracing::warn;
+use std::sync::Mutex;
 
 pub const BOOT_BAUD: u32 = 57600;
 pub const FLASH_BASE: u32 = 0x0800_0000;
@@ -253,17 +252,51 @@ impl Flasher {
     }
 }
 
-/// Loads a firmware image from a .bin or (Intel) .hex file
-/// (load_source_file in stm32loader.py).
+/// stm32loader.MAX_SRC_FILE_SIZE
+const MAX_SRC_FILE_SIZE: usize = 999_999;
+
+/// Loads a firmware image from a .bin or (Intel) .hex file, or from a URL
+/// (load_source_file in stm32loader.py).  Binary images are read as bytes;
+/// a file whose text starts with ':' is parsed as Intel HEX.
 pub fn load_source_file(path: &str) -> Result<Vec<u8>, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| flash_error(&format!("Error loading file from '{}': {}", path, e)))?;
-    let trimmed = text.trim_start();
-    if trimmed.starts_with(':') {
+    let data: Vec<u8> = if path.starts_with("http://")
+        || path.starts_with("https://")
+        || path.starts_with("ftp://")
+    {
+        let resp = ureq::get(path)
+            .config()
+            .timeout_global(Some(std::time::Duration::from_secs(60)))
+            .build()
+            .call()
+            .map_err(|e| flash_error(&format!("Error loading file from '{}': {}", path, e)))?;
+        let mut body = Vec::new();
+        resp.into_body()
+            .into_reader()
+            .read_to_end(&mut body)
+            .map_err(|e| flash_error(&format!("Error loading file from '{}': {}", path, e)))?;
+        body
+    } else {
+        std::fs::read(path)
+            .map_err(|e| flash_error(&format!("Error loading file from '{}': {}", path, e)))?
+    };
+    if data.is_empty() {
+        return Err(flash_error("File data size is zero"));
+    }
+    if data.len() > MAX_SRC_FILE_SIZE {
+        return Err(flash_error(&format!(
+            "File data size too large ({})",
+            data.len()
+        )));
+    }
+    let mut start = 0usize;
+    while start < data.len() && data[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    if data.get(start) == Some(&b':') {
+        let text = String::from_utf8_lossy(&data[start..]);
         parse_intel_hex(&text)
     } else {
-        // raw binary embedded in text response; re-read as bytes
-        std::fs::read(path).map_err(|e| flash_error(&format!("Error loading file from '{}': {}", path, e)))
+        Ok(data)
     }
 }
 
@@ -316,23 +349,16 @@ fn parse_intel_hex(text: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Full update flow for one node: jump to bootloader, flash, verify, go.
-/// Returns Ok(()) on success.  `node` is the already-discovered serial
-/// node whose port we take over.
-pub fn update_node_firmware(
-    node: &Arc<SerialNode>,
+/// Flashes the given firmware file over the given serial port using the
+/// AN3155 bootloader protocol (stm32loader.flash_file_to_stm32): the node
+/// must already be in bootloader mode.
+pub fn flash_stm32_port(
+    port: &str,
     firmware_path: &str,
     progress: &dyn Fn(&str),
 ) -> Result<(), String> {
-    progress(&format!("Jumping node {} to bootloader", node.node_index + 1));
-    if !node.jump_to_bootloader() {
-        warn!("JUMP_TO_BOOTLOADER not ACKed; attempting bootloader sync anyway");
-    }
-    // give the processor time to enter the bootloader
-    std::thread::sleep(std::time::Duration::from_millis(600));
-
-    progress(&format!("Opening {} at {} baud", node.port, BOOT_BAUD));
-    let flasher = Flasher::open(&node.port)?;
+    progress(&format!("Opening {} at {} baud", port, BOOT_BAUD));
+    let flasher = Flasher::open(port)?;
 
     progress("Synchronizing with bootloader");
     let mut synced = false;

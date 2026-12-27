@@ -381,6 +381,7 @@ pub fn register_handlers(io: SocketIo, state: SharedState) {
         register_settings_handlers(socket.clone(), state.clone());
         register_led_handlers(socket.clone(), state.clone());
         register_export_import_handlers(socket.clone(), state.clone());
+        register_fwupd_handlers(socket.clone(), state.clone());
     });
 }
 
@@ -3025,57 +3026,6 @@ fn register_export_import_handlers(socket: SocketRef, _state: SharedState) {
         tracing::debug!("Received 'cluster_message_ack' message of type '{}'", msg_type);
     });
 
-    socket.on("do_bpillfw_update", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
-        let state = s.0.clone();
-            if !socket_authed(&sock, &state) { return; }
-        let data = data.0;
-        let Some(src_file) = data.get("src_file_str").and_then(|v| v.as_str()).map(|s| s.to_string()) else { return };
-        // Python: upd_set_info_text carries the status line the page prints
-        broadcast(
-            &state,
-            "upd_set_info_text",
-            json!("Updating firmware from the uploaded file..."),
-        );
-        // Python's esp32_fwupd sets this when esptool has to be installed for
-        // the update; the Rust updater writes to the node directly, so the
-        // page is told it is never needed.
-        broadcast(&state, "upd_set_esptool_needed", json!(false));
-        // take the port from the first hardware node (Python's
-        // get_fwupd_serial_name for the S32_BPill)
-        let node = state.hardware.lock().unwrap().as_ref().and_then(|hw| hw.nodes.first().cloned());
-        let Some(node) = node else {
-            let _ = sock.emit("upd_messages_init", &json!("No hardware node available for firmware update"));
-            let _ = sock.emit("upd_messages_finish", &json!({}));
-            broadcast(&state, "upd_enable_update_button", Value::Null);
-            return;
-        };
-        let msg = format!("Performing node update, port='{}', file: {}", node.port, src_file);
-        tracing::info!("{}", msg);
-        let init_msg = format!("{}\n", msg);
-        let _ = sock.emit("upd_messages_init", &json!([init_msg]));
-        let sock2 = sock.clone();
-        let state2 = state.clone();
-        // the flasher is blocking serial I/O; run it off the async executor
-        tokio::task::spawn_blocking(move || {
-            let emit_msg = |m: &str| {
-                let _ = sock2.emit("upd_messages_append", &json!(m));
-            };
-            emit_msg(&msg);
-            let result = crate::fwupdate::update_node_firmware(&node, &src_file, &emit_msg);
-            match result {
-                Ok(()) => {
-                    tracing::info!("Node update succeeded");
-                    emit_msg("\nNode update succeeded");
-                }
-                Err(e) => {
-                    tracing::error!("Node update failed: {}", e);
-                    emit_msg(&format!("\nNode update failed: {}", e));
-                }
-            }
-            state2.restart_required.store(true, std::sync::atomic::Ordering::Relaxed);
-            let _ = sock2.emit("upd_messages_finish", &json!({}));
-        });
-    });
 
     socket.on("suggest_calibration", move |sock: SocketRef, data: Data<Value>, s: State<SharedState>| async move {
         let state = s.0.clone();
@@ -4266,6 +4216,387 @@ fn register_scanner_handlers(socket: &SocketRef, _state: SharedState) {
                 .err()
                 .map(|_| format!("Unable to connect to a node on serial port {}", port));
             let _ = ack.send(&json!({"error": error}));
+        },
+    );
+}
+
+/// Ports the timer has open for nodes, as {port: connected} (the firmware
+/// update flow only lists them; no network ports are supported here).
+fn open_serial_port_map(state: &SharedState) -> std::collections::HashMap<String, bool> {
+    let hw = state.hardware.lock().unwrap();
+    hw.as_ref()
+        .map(|hw| hw.nodes.iter().map(|n| (n.port.clone(), true)).collect())
+        .unwrap_or_default()
+}
+
+/// Selects the given serial port for node firmware update if a node board
+/// (ESP32 or S32_BPill) is validated there (server.py on_select_fwupd_port).
+/// Returns (ok, type, message) as the handler's reply.
+fn select_fwupd_port_impl(state: &SharedState, port: &str) -> Value {
+    let port_key = crate::serial_ports::norm_key(port);
+    // port already open for nodes: use the node there
+    {
+        let hw = state.hardware.lock().unwrap();
+        if let Some(iface) = hw.as_ref() {
+            for node in &iface.nodes {
+                if crate::serial_ports::norm_key(&node.port) == port_key {
+                    let Some(fw_type) = crate::fwupd::fwupd_type_for_node(node) else {
+                        tracing::info!(
+                            "Node on serial port '{}' (type={}) is not a node board that can be flash-updated",
+                            port,
+                            node.firmware_proctype
+                        );
+                        return json!({"ok": false});
+                    };
+                    crate::fwupd::set_port(state, Some(node.port.as_str()));
+                    crate::fwupd::set_selection(
+                        state,
+                        &node.port,
+                        fw_type,
+                        Some(&node.firmware_version),
+                        Some(&node.firmware_proctype),
+                    );
+                    tracing::info!(
+                        "Serial port '{}' selected for node firmware update ({}, open node)",
+                        port,
+                        fw_type
+                    );
+                    return json!({"ok": true, "type": fw_type});
+                }
+            }
+        }
+    }
+    // port not open: attempt connection to a node there, then close the port
+    state.scanner.release_ports(state, &[port.to_string()]);
+    if let Some(msg) = crate::fwupd::port_access_denied_msg(port) {
+        tracing::warn!("{}", msg);
+        return json!({"ok": false, "message": msg});
+    }
+    let probe_port = port.to_string();
+    let found = crate::serial::discover_nodes(std::slice::from_ref(&probe_port), None);
+    let found_node = found.into_iter().next(); // dropped below: closes the port
+    let (fw_type, version, proctype) = match found_node {
+        Some(ref node) => match crate::fwupd::fwupd_type_for_node(node) {
+            Some(t) => (
+                t,
+                Some(node.firmware_version.clone()),
+                Some(node.firmware_proctype.clone()),
+            ),
+            None => {
+                tracing::info!(
+                    "Unable to connect to or validate node board on serial port '{}' (type={}); no port selected",
+                    port,
+                    node.firmware_proctype
+                );
+                return json!({"ok": false});
+            }
+        },
+        None => {
+            if crate::fwupd::is_module_port(port) {
+                // ESP32 module without timer firmware
+                (crate::fwupd::FWUPD_TYPE_ESP32, None, None)
+            } else {
+                tracing::info!(
+                    "Unable to connect to or validate node board on serial port '{}'; no port selected",
+                    port
+                );
+                return json!({"ok": false});
+            }
+        }
+    };
+    drop(found_node);
+    crate::fwupd::set_port(state, Some(port));
+    crate::fwupd::set_selection(
+        state,
+        port,
+        fw_type,
+        version.as_deref(),
+        proctype.as_deref(),
+    );
+    tracing::info!(
+        "Serial port '{}' selected for node firmware update ({}{})",
+        port,
+        fw_type,
+        version
+            .as_deref()
+            .map(|v| format!(", version={}", v))
+            .unwrap_or_default()
+    );
+    json!({"ok": true, "type": fw_type})
+}
+
+/// S32_BPill node firmware update (server.py do_bpillfw_update, non-ESP32 path).
+fn do_s32_bpill_update(state: &SharedState, src: &str) {
+    let port_str = crate::fwupd::port_name(state);
+    let msg = format!(
+        "Performing S32_BPill update, port='{}', file: {}",
+        port_str.as_deref().unwrap_or("None"),
+        src
+    );
+    tracing::info!("{}", msg);
+    broadcast(state, "upd_messages_init", json!(format!("{}\n", msg)));
+    state
+        .bg_paused
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let log = |m: &str| {
+        broadcast(state, "upd_messages_append", json!(m));
+        tracing::info!("{}", m);
+    };
+    let mut success = false;
+    let attempt: Result<(), String> = (|| {
+        let Some(port) = port_str.clone() else {
+            return Err("no serial port selected for update".to_string());
+        };
+        crate::fwupd::configure_fwupd_port_if_none(state, &port);
+        // a node board on a port already open for nodes is sent the jump command
+        let open_node = {
+            let hw = state.hardware.lock().unwrap();
+            hw.as_ref().and_then(|iface| {
+                iface
+                    .nodes
+                    .iter()
+                    .find(|n| {
+                        crate::serial_ports::norm_key(&n.port) == crate::serial_ports::norm_key(&port)
+                    })
+                    .cloned()
+            })
+        };
+        if let Some(node) = &open_node {
+            log(&format!("Jumping node {} to bootloader", node.node_index + 1));
+            if !node.jump_to_bootloader() {
+                tracing::warn!("JUMP_TO_BOOTLOADER not ACKed; attempting bootloader sync anyway");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }
+        crate::fwupd::close_fwupd_serial_port(state);
+        crate::fwupdate::flash_stm32_port(&port, src, &log)
+    })();
+    match attempt {
+        Ok(()) => success = true,
+        Err(e) => {
+            tracing::error!("Error in 'do_bpillfw_update()': {}", e);
+            log(&format!("Error: {}", e));
+        }
+    }
+    let result_msg = format!("Node update {}", if success { "succeeded" } else { "failed" });
+    tracing::info!("{}", result_msg);
+    broadcast(
+        state,
+        "upd_messages_append",
+        json!(format!("\nNode update {}", if success { "succeeded" } else { "failed" })),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    state
+        .restart_required
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    broadcast(state, "upd_messages_finish", json!({"restart": true}));
+}
+
+/// Firmware-update flow socket events (server.py on_list_serial_ports /
+/// on_get_serial_port_status / on_select_fwupd_port / on_setup_esp32_fwupd_port /
+/// check_bpillfw_file / do_bpillfw_update).
+fn register_fwupd_handlers(socket: SocketRef, _state: SharedState) {
+    socket.on(
+        "list_serial_ports",
+        move |sock: SocketRef, ack: AckSender, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) {
+                return;
+            }
+            let mut configured = crate::fwupd::configured_serial_ports(&state);
+            let led_port = read_config_item(&state, "LED", "SERIAL_CTRLR_PORT");
+            if let Some(p) = led_port.as_str() {
+                if !p.trim().is_empty() {
+                    configured.push(p.to_string());
+                }
+            }
+            let open_ports = open_serial_port_map(&state);
+            let result = tokio::task::spawn_blocking(move || {
+                crate::serial_ports::list_serial_ports(&configured, &open_ports)
+            })
+            .await
+            .unwrap_or_else(|_| json!({"pyserial": false, "ports": [], "configured_missing": []}));
+            let _ = ack.send(&result);
+        },
+    );
+
+    socket.on(
+        "get_serial_port_status",
+        move |sock: SocketRef, ack: AckSender, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) {
+                return;
+            }
+            let configured = crate::fwupd::configured_serial_ports(&state);
+            let mut result = serde_json::Map::new();
+            {
+                let hw = state.hardware.lock().unwrap();
+                for port in configured {
+                    let key = crate::serial_ports::norm_key(&port);
+                    let mut seats: Vec<usize> = Vec::new();
+                    let mut responding = true;
+                    let mut found = false;
+                    if let Some(iface) = hw.as_ref() {
+                        for (idx, node) in iface.nodes.iter().enumerate() {
+                            if crate::serial_ports::norm_key(&node.port) == key {
+                                found = true;
+                                seats.push(idx + 1);
+                                if iface.read_fail_streak.get(idx).copied().unwrap_or(0) >= 10 {
+                                    responding = false;
+                                }
+                            }
+                        }
+                    }
+                    if !found {
+                        result.insert(port, json!({"state": "not_connected", "nodes": []}));
+                    } else if responding {
+                        result.insert(port, json!({"state": "connected", "nodes": seats}));
+                    } else {
+                        result.insert(port, json!({"state": "not_responding", "nodes": seats}));
+                    }
+                }
+            }
+            let _ = ack.send(&Value::Object(result));
+        },
+    );
+
+    socket.on(
+        "select_fwupd_port",
+        move |sock: SocketRef, ack: AckSender, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) {
+                return;
+            }
+            let value = data.0.unwrap_or(Value::Null);
+            let port = value
+                .get("port")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let reply = if port.is_empty() {
+                json!({"ok": false})
+            } else {
+                tokio::task::spawn_blocking(move || select_fwupd_port_impl(&state, &port))
+                    .await
+                    .unwrap_or_else(|_| json!({"ok": false}))
+            };
+            let _ = ack.send(&reply);
+        },
+    );
+
+    socket.on(
+        "setup_esp32_fwupd_port",
+        move |sock: SocketRef, ack: AckSender, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) {
+                return;
+            }
+            let value = data.0.unwrap_or(Value::Null);
+            let port = value
+                .get("port")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let reply = tokio::task::spawn_blocking(move || {
+                if port.is_empty() || !crate::fwupd::is_module_port(&port) {
+                    tracing::info!(
+                        "Serial port '{}' not set up for ESP32 firmware update, as no ESP32 module found there",
+                        port
+                    );
+                    return json!({"ok": false});
+                }
+                if let Some(msg) = crate::fwupd::port_access_denied_msg(&port) {
+                    tracing::warn!("{}", msg);
+                    return json!({"ok": false, "message": msg});
+                }
+                let race_status = state.race.lock().unwrap().race_status;
+                if race_status != RACE_STATUS_READY {
+                    return json!({"ok": false, "rejected": "race"});
+                }
+                state.scanner.release_ports(&state, &[port.clone()]);
+                let mut serial_ports = crate::fwupd::configured_serial_ports(&state);
+                if !serial_ports.iter().any(|p| p == &port) {
+                    serial_ports.push(port.clone());
+                    crate::fwupd::set_configured_serial_ports(&state, &serial_ports);
+                    state.actions_engine.load(&state.data_dir);
+                }
+                crate::fwupd::set_port(&state, Some(&port));
+                crate::fwupd::set_selection(&state, &port, crate::fwupd::FWUPD_TYPE_ESP32, None, None);
+                tracing::info!(
+                    "Serial port '{}' added and selected for ESP32 node firmware update",
+                    port
+                );
+                json!({"ok": true})
+            })
+            .await
+            .unwrap_or_else(|_| json!({"ok": false}));
+            let _ = ack.send(&reply);
+        },
+    );
+
+    socket.on(
+        "check_bpillfw_file",
+        move |sock: SocketRef, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) {
+                return;
+            }
+            let value = data.0.unwrap_or(Value::Null);
+            let file = value
+                .get("src_file_str")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            // reading the file (or a URL) and probing ports is blocking I/O
+            tokio::task::spawn_blocking(move || crate::fwupd::check_bpillfw_file(&state, &file))
+                .await
+                .ok();
+        },
+    );
+
+    socket.on(
+        "do_bpillfw_update",
+        move |sock: SocketRef, data: TryData<Value>, s: State<SharedState>| async move {
+            let state = s.0.clone();
+            if !socket_authed(&sock, &state) {
+                return;
+            }
+            let value = data.0.unwrap_or(Value::Null);
+            let src_str = value
+                .get("src_file_str")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if src_str.is_empty() {
+                tracing::info!("Node update not started, as no firmware file was specified");
+                return;
+            }
+            let install_esptool = value
+                .get("install_esptool")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            tokio::task::spawn_blocking(move || {
+                if crate::fwupd::handles_src(&state, &src_str) {
+                    crate::fwupd::run_update(&state, &src_str, install_esptool);
+                    return;
+                }
+                if let Some(port) = crate::fwupd::port_name(&state) {
+                    if crate::fwupd::fwupd_port_str(&state).is_none() {
+                        tracing::info!(
+                            "Node update not started, as serial port '{}' is not present",
+                            port
+                        );
+                        return;
+                    }
+                }
+                do_s32_bpill_update(&state, &src_str);
+            })
+            .await
+            .ok();
         },
     );
 }

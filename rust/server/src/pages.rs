@@ -226,6 +226,19 @@ pub fn page_context(path: &str, state: &crate::state::SharedState) -> serde_json
             // own scanning with a node on a local port
             "local_freqs": crate::scan_frequencies::local_scan_frequencies(),
         }),
+        // server.py render_updatenodes: fw_src_str is blank unless an update
+        // port is selected
+        "/updatenodes" => {
+            let fwupd_port_str = crate::fwupd::fwupd_port_str(state);
+            json!({
+                "fw_src_str": if fwupd_port_str.is_some() {
+                    crate::fwupd::get_def_node_fw_update_url(state)
+                } else {
+                    String::new()
+                },
+                "fwupd_port_str": fwupd_port_str,
+            })
+        }
         _ => serde_json::Value::Null,
     }
 }
