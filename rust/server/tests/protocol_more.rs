@@ -74,6 +74,33 @@ fn test_pages_render_and_static_assets() {
     });
 }
 
+/// server.py render_scanner passes GENERAL.HTTP_PORT to the scanner template
+/// as `server_port`, which setupBandScanner() takes as its fourth argument so
+/// the port popup can recognise a server port. The template renders that value
+/// verbatim, so without it the page gets `null` and the popup cannot tell the
+/// server's own port apart from the browser's.
+#[test]
+fn test_scanner_page_passes_server_port() {
+    with_server(|server, _client, _| {
+        let port = server
+            .base_url
+            .rsplit(':')
+            .next()
+            .expect("base_url carries a port")
+            .to_string();
+        let mut resp = ureq::get(&format!("{}/scanner", server.base_url))
+            .call()
+            .expect("GET /scanner");
+        assert_eq!(resp.status(), 200);
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        assert!(
+            body.contains(&format!(", {});", port)),
+            "scanner page did not pass the server port {} into setupBandScanner",
+            port
+        );
+    });
+}
+
 // ---- Results (test_protocol_results.py) ----
 
 #[test]
