@@ -597,6 +597,9 @@ pub struct ScanPort {
     /// True if the sample mode could be selected for it
     pub scanner_mode: AtomicBool,
     pub nodes: Mutex<Vec<ScanNode>>,
+    /// held while opening/closing the port (scan_port.py's `scan_port.lock`:
+    /// the scan thread must not open it at the same time as the page)
+    open_lock: Mutex<()>,
 }
 
 impl ScanPort {
@@ -607,6 +610,7 @@ impl ScanPort {
             type_name: Mutex::new("esp32"),
             scanner_mode: AtomicBool::new(true),
             nodes: Mutex::new(Vec::new()),
+            open_lock: Mutex::new(()),
         })
     }
 
@@ -617,7 +621,15 @@ impl ScanPort {
 
     /// Opens the port and finds the node(s) on it; Err if there are none.
     pub fn open(&self) -> Result<(), String> {
-        self.close();
+        let _guard = self.open_lock.lock().unwrap();
+        self.open_locked()
+    }
+
+    fn open_locked(&self) -> Result<(), String> {
+        if self.is_usable() {
+            return Ok(());
+        }
+        self.close_locked();
         let discovered = crate::serial::discover_nodes(std::slice::from_ref(&self.port), None);
         let mut nodes: Vec<ScanNode> = Vec::new();
         for (idx, serial_node) in discovered.into_iter().enumerate() {
@@ -649,6 +661,11 @@ impl ScanPort {
     }
 
     pub fn close(&self) {
+        let _guard = self.open_lock.lock().unwrap();
+        self.close_locked();
+    }
+
+    fn close_locked(&self) {
         let nodes = std::mem::take(&mut *self.nodes.lock().unwrap());
         if !nodes.is_empty() {
             tracing::info!("Band scanner closed serial port '{}'", self.port);
