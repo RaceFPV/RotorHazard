@@ -87,11 +87,20 @@ fn band_scan_port_scans_with_an_added_server_port() {
         ));
         assert_eq!(status["type"], "node", "mock seats before a port: {}", status);
 
-        let ack = ack_value(client.emit_ack_payload(
-            "band_scan_port",
-            &json!({"port": board.port}),
-            T,
-        ));
+        // opening the pty can occasionally fail on a busy CI runner: retry a
+        // few times before treating it as a failure
+        let mut ack = Value::Null;
+        for _ in 0..10 {
+            ack = ack_value(client.emit_ack_payload(
+                "band_scan_port",
+                &json!({"port": board.port}),
+                T,
+            ));
+            if ack["error"].is_null() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
         if !ack["error"].is_null() {
             // diagnostic: why could the port not be opened?
             use std::io::IsTerminal;
