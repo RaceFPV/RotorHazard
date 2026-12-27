@@ -4229,15 +4229,42 @@ fn register_scanner_handlers(socket: &SocketRef, _state: SharedState) {
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            // scanning with a server port (scan_port.py) is not ported yet
-            let error = if port.is_empty() {
-                None
-            } else {
-                Some(format!(
-                    "Unable to connect to a node on serial port {}",
-                    port
-                ))
-            };
+            if !port.is_empty() {
+                // a port in use by the timer cannot be used for scanning
+                let mut used: Vec<String> = Vec::new();
+                if let Some(list) = read_config_item(&state, "GENERAL", "SERIAL_PORTS").as_array() {
+                    used.extend(list.iter().filter_map(|v| v.as_str().map(|s| s.to_string())));
+                }
+                if let Some(led) = read_config_item(&state, "LED", "SERIAL_CTRLR_PORT").as_str() {
+                    used.push(led.to_string());
+                }
+                if let Some(hw) = state.hardware.lock().unwrap().as_ref() {
+                    used.extend(hw.port_names.iter().cloned());
+                }
+                let key = crate::scanner::BandScanner::norm_key(&port);
+                if used.iter().any(|u| crate::scanner::BandScanner::norm_key(u) == key) {
+                    let _ = ack.send(&json!({
+                        "error": format!("Serial port {} is in use by the timer", port)
+                    }));
+                    return;
+                }
+            }
+            // set_port opens the port: keep the blocking serial I/O off the runtime
+            let set_state = state.clone();
+            let port_for_task = port.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let p = if port_for_task.is_empty() {
+                    None
+                } else {
+                    Some(port_for_task.as_str())
+                };
+                set_state.scanner.set_port(&set_state, p)
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("port selection failed: {}", e)));
+            let error = result
+                .err()
+                .map(|_| format!("Unable to connect to a node on serial port {}", port));
             let _ = ack.send(&json!({"error": error}));
         },
     );

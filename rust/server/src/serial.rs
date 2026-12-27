@@ -271,6 +271,9 @@ pub struct SerialNode {
     pub loop_time: std::sync::atomic::AtomicU32,
     /// True while the band scanner has the node reserved (scan_hold)
     pub scan_hold: std::sync::atomic::AtomicBool,
+    /// incremented each time the port is reopened (serial_node.rh_reopen_count):
+    /// the band scanner re-checks the module's scanner modes after a reopen
+    reopen_count: std::sync::atomic::AtomicU32,
 }
 
 impl Clone for SerialNode {
@@ -294,6 +297,9 @@ impl Clone for SerialNode {
             ),
             scan_hold: std::sync::atomic::AtomicBool::new(
                 self.scan_hold.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            reopen_count: std::sync::atomic::AtomicU32::new(
+                self.reopen_count.load(std::sync::atomic::Ordering::Relaxed),
             ),
         }
     }
@@ -449,6 +455,11 @@ impl SerialNode {
         self.write_block(FORCE_END_CROSSING, &[0])
     }
 
+    /// Number of times this node's serial port has been reopened.
+    pub fn reopen_count(&self) -> u32 {
+        self.reopen_count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// True while the band scanner has the node reserved for its own use.
     pub fn scan_hold(&self) -> bool {
         self.scan_hold.load(std::sync::atomic::Ordering::Relaxed)
@@ -549,6 +560,8 @@ impl SerialNode {
             Ok(sp) => {
                 let mut guard = self.serial.lock().unwrap();
                 *guard = sp;
+                self.reopen_count
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 true
             }
             Err(e) => {
@@ -677,6 +690,7 @@ pub fn discover_nodes(
                     serial: Arc::new(Mutex::new(sp)),
                     loop_time: std::sync::atomic::AtomicU32::new(0),
                     scan_hold: std::sync::atomic::AtomicBool::new(false),
+                    reopen_count: std::sync::atomic::AtomicU32::new(0),
                 };
                 {
                     let ser = node.serial.lock().unwrap();
